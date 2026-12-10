@@ -1,21 +1,73 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  /* NNM 18 — Akiba no Yume: Heisei 22 Palette */
+  --akiba-cream: #f6f5ec;
+  --akiba-surface: #ffffff;
+  --akiba-navy: #181a63;
+  --akiba-blue: #2d5aa0;
+  --akiba-royal: #3139b0;
+  --akiba-sky: #84d4ea;
+  --akiba-pink: #f43f8e;
+  --akiba-coral: #ff6b4a;
+  --akiba-yellow: #ffcc4d;
+
+  --background: var(--akiba-cream);
+  --foreground: #14183d;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-akiba-cream: var(--akiba-cream);
+  --color-akiba-navy: var(--akiba-navy);
+  --color-akiba-blue: var(--akiba-blue);
+  --color-akiba-royal: var(--akiba-royal);
+  --color-akiba-sky: var(--akiba-sky);
+  --color-akiba-pink: var(--akiba-pink);
+  --color-akiba-coral: var(--akiba-coral);
+  --color-akiba-yellow: var(--akiba-yellow);
+  --font-sans: var(--font-zen-kaku), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: var(--font-dela-gothic), var(--font-zen-kaku), ui-sans-serif, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 body {
-  background: var(--background);
+  background-color: var(--akiba-cream);
   color: var(--foreground);
   font-family: var(--font-sans);
+}
+
+/* Subtle Heisei 22 Akihabara retro-digital dot canvas */
+.bg-akiba-canvas {
+  background-color: var(--akiba-cream);
+  background-image:
+    radial-gradient(rgba(45, 90, 160, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(132, 212, 234, 0.14) 0%, rgba(246, 245, 236, 0) 240px);
+  background-size: 20px 20px, 100% 100%;
+}
+
+/* Retro crisp card shadow accent (subtle, readable for finance data) */
+.akiba-card {
+  border-color: rgba(24, 26, 99, 0.14);
+  box-shadow: 0 2px 0 rgba(24, 26, 99, 0.08);
+}
+
+.akiba-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.01em;
+}
+
+/* Retro top accent bar (Blue primary + Sky + Pink secondary + Yellow pop) */
+.akiba-stripe {
+  background: linear-gradient(
+    90deg,
+    #181a63 0%,
+    #2d5aa0 45%,
+    #84d4ea 72%,
+    #f43f8e 88%,
+    #ffcc4d 100%
+  );
 }
 
 @media print {
@@ -24,8 +76,10 @@ body {
     margin: 12mm;
   }
 
-  body {
+  body,
+  .bg-akiba-canvas {
     background: #ffffff !important;
+    background-image: none !important;
     color: #0f172a !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;

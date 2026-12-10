@@ -59,7 +59,7 @@ export function LoginForm() {
       <button
         type="submit"
         disabled={isPending}
-        className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 transition"
+        className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#181a63] px-4 py-3 text-sm font-semibold text-white shadow-[3px_3px_0px_#84d4ea] hover:bg-[#2d5aa0] focus:outline-none focus:ring-2 focus:ring-[#2d5aa0] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 transition cursor-pointer"
       >
         {isPending ? (
           <>

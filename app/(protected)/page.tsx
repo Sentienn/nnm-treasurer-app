@@ -36,30 +36,30 @@ const WALLET_CONFIGS: Record<WalletGroup, WalletCardConfig> = {
     group: "INTI_WALLET",
     title: "Kas Inti (INTI_WALLET)",
     subtitle: "Saldo kas utama organisasi yang dikelola Bendahara Inti",
-    accentBorder: "border-indigo-200",
-    accentBg: "bg-indigo-50",
-    accentText: "text-indigo-700",
-    badgeBg: "bg-indigo-100 text-indigo-800",
+    accentBorder: "border-[#2d5aa0]/35",
+    accentBg: "bg-[#181a63]",
+    accentText: "text-[#84d4ea]",
+    badgeBg: "bg-[#181a63] text-white",
     icon: Landmark,
   },
   DIVISI_WALLET: {
     group: "DIVISI_WALLET",
     title: "Kas Divisi (DIVISI_WALLET)",
     subtitle: "Saldo kas operasional & penampungan sementara di tingkat divisi",
-    accentBorder: "border-emerald-200",
-    accentBg: "bg-emerald-50",
-    accentText: "text-emerald-700",
-    badgeBg: "bg-emerald-100 text-emerald-800",
+    accentBorder: "border-[#84d4ea]",
+    accentBg: "bg-[#e0f5fb]",
+    accentText: "text-[#17557a]",
+    badgeBg: "bg-[#84d4ea]/40 text-[#17557a]",
     icon: Building2,
   },
   DANUS_WALLET: {
     group: "DANUS_WALLET",
     title: "Kas Danus (DANUS_WALLET)",
     subtitle: "Saldo kas khusus operasional dan omzet Dana Usaha",
-    accentBorder: "border-amber-200",
-    accentBg: "bg-amber-50",
-    accentText: "text-amber-700",
-    badgeBg: "bg-amber-100 text-amber-800",
+    accentBorder: "border-[#ffcc4d]",
+    accentBg: "bg-[#fff3d1]",
+    accentText: "text-[#b45309]",
+    badgeBg: "bg-[#ffcc4d]/45 text-[#92400e]",
     icon: ShoppingBag,
   },
 };
@@ -300,30 +300,34 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header / User Identity */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
+      {/* Header / NNM 18 Akiba no Yume Hero Banner */}
+      <section className="relative overflow-hidden rounded-2xl border border-[#181a63]/20 bg-gradient-to-br from-[#181a63] via-[#253c88] to-[#2d5aa0] p-5 sm:p-6 text-white shadow-[4px_4px_0px_#84d4ea]">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-1.5">
-              <span className="inline-flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#84d4ea] mb-2">
+              <span className="inline-flex items-center rounded-full bg-[#f43f8e] px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-white">
+                NNM 18 · HEISEI 22
+              </span>
+              <span className="font-medium text-[#ffcc4d]">秋葉の夢：平成22年</span>
+              <span className="inline-flex items-center gap-1 text-white/80">
                 <CalendarDays className="h-3.5 w-3.5" />
                 {formatWibDate()} (WIB)
               </span>
             </div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            <h1 className="text-xl sm:text-2xl font-bold text-white">
               Halo, {user.fullName}
             </h1>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-sm text-white/85">
               Username{" "}
-              <span className="font-mono font-medium text-slate-800">@{user.username}</span>{" "}
+              <span className="font-mono font-medium text-[#84d4ea]">@{user.username}</span>{" "}
               &middot; Peran{" "}
-              <span className="font-semibold text-slate-900">{user.role}</span>
+              <span className="font-semibold text-white">{user.role}</span>
               {user.divisionName ? ` — Divisi ${user.divisionName}` : ""}
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-2 self-start sm:self-center rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700">
-            <ShieldCheck className="h-4 w-4 text-indigo-600" />
+          <div className="inline-flex items-center gap-2 self-start sm:self-center rounded-xl border border-[#84d4ea]/40 bg-white/10 backdrop-blur px-3.5 py-2 text-xs font-medium text-white">
+            <ShieldCheck className="h-4 w-4 text-[#84d4ea]" />
             <span>Sesi Terverifikasi (v{user.pinVersion})</span>
           </div>
         </div>
