@@ -1,0 +1,180 @@
+import { ArrowLeftRight } from "lucide-react";
+import { requireAuth } from "@/lib/auth";
+import { getSupabaseAdmin } from "@/lib/supabase";
+import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { SettlementsManager } from "@/components/SettlementsManager";
+import type {
+  CashAccountRow,
+  DivisionRow,
+  MemberPaymentRow,
+  SettlementBatchRow,
+} from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+export default async function SettlementsPage() {
+  const user = await requireAuth(["INTI", "DIVISI"]);
+  const supabase = getSupabaseAdmin();
+
+  let batchesQuery = supabase
+    .from("settlement_batches")
+    .select(
+      "id, source_wallet, division_id, source_account_id, target_account_id, submitted_by, total_amount, admin_fee_deduction, net_received, method, proof_image_path, status, verified_by, verified_at, rejection_reason, created_at, division:divisions(id, name), source_account:cash_accounts!settlement_batches_source_account_id_fkey(id, name, current_balance), target_account:cash_accounts!settlement_batches_target_account_id_fkey(id, name, account_type), submitter:users!settlement_batches_submitted_by_fkey(id, full_name), verifier:users!settlement_batches_verified_by_fkey(id, full_name)"
+    )
+    .eq("source_wallet", "DIVISI_WALLET")
+    .order("created_at", { ascending: false })
+    .limit(100);
+
+  let divisiAccountsQuery = supabase
+    .from("cash_accounts")
+    .select(
+      "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
+    )
+    .eq("wallet_group", "DIVISI_WALLET")
+    .eq("is_active", true)
+    .order("name", { ascending: true });
+
+  if (user.role === "DIVISI") {
+    if (user.divisionId) {
+      batchesQuery = batchesQuery.eq("division_id", user.divisionId);
+      divisiAccountsQuery = divisiAccountsQuery.eq("division_id", user.divisionId);
+    } else {
+      batchesQuery = batchesQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+      divisiAccountsQuery = divisiAccountsQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+    }
+  }
+
+  const [batchesRes, collectedRes, divisiAccRes, intiAccRes, divisionsRes, settings] =
+    await Promise.all([
+      batchesQuery,
+      supabase
+        .from("member_payments")
+        .select(
+          "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
+        )
+        .eq("status", "COLLECTED_DIVISI")
+        .is("settlement_batch_id", null)
+        .order("created_at", { ascending: true }),
+      divisiAccountsQuery,
+      supabase
+        .from("cash_accounts")
+        .select(
+          "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
+        )
+        .eq("wallet_group", "INTI_WALLET")
+        .eq("is_active", true)
+        .order("name", { ascending: true }),
+      supabase
+        .from("divisions")
+        .select("id, name, rab_budget, is_active, created_at")
+        .eq("is_active", true)
+        .order("name", { ascending: true }),
+      getFeeSettingsConfig(),
+    ]);
+
+  // Count payments per batch
+  const rawBatches = batchesRes.data ?? [];
+  const batchIds = rawBatches.map((b) => b.id);
+  const paymentCountMap = new Map<string, number>();
+
+  if (batchIds.length > 0) {
+    const { data: batchPayments } = await supabase
+      .from("member_payments")
+      .select("settlement_batch_id")
+      .in("settlement_batch_id", batchIds);
+
+    for (const row of batchPayments ?? []) {
+      if (row.settlement_batch_id) {
+        paymentCountMap.set(
+          row.settlement_batch_id,
+          (paymentCountMap.get(row.settlement_batch_id) ?? 0) + 1
+        );
+      }
+    }
+  }
+
+  const batches: SettlementBatchRow[] = rawBatches.map((b) => ({
+    ...b,
+    total_amount: Number(b.total_amount ?? 0),
+    admin_fee_deduction: Number(b.admin_fee_deduction ?? 0),
+    net_received: Number(b.net_received ?? 0),
+    division: Array.isArray(b.division) ? b.division[0] ?? null : b.division ?? null,
+    source_account: Array.isArray(b.source_account)
+      ? b.source_account[0] ?? null
+      : b.source_account ?? null,
+    target_account: Array.isArray(b.target_account)
+      ? b.target_account[0] ?? null
+      : b.target_account ?? null,
+    submitter: Array.isArray(b.submitter) ? b.submitter[0] ?? null : b.submitter ?? null,
+    verifier: Array.isArray(b.verifier) ? b.verifier[0] ?? null : b.verifier ?? null,
+    payment_count: paymentCountMap.get(b.id) ?? 0,
+  }));
+
+  const collectedPayments: MemberPaymentRow[] = (collectedRes.data ?? [])
+    .map((p) => {
+      const rawMember = Array.isArray(p.member) ? p.member[0] ?? null : p.member ?? null;
+      const memberDiv = rawMember
+        ? Array.isArray(rawMember.division)
+          ? rawMember.division[0] ?? null
+          : rawMember.division ?? null
+        : null;
+      return {
+        ...p,
+        amount: Number(p.amount ?? 0),
+        member: rawMember ? { ...rawMember, division: memberDiv } : null,
+      };
+    })
+    .filter((p) =>
+      user.role === "DIVISI" ? p.member?.division_id === user.divisionId : true
+    );
+
+  const divisiAccounts: CashAccountRow[] = (divisiAccRes.data ?? []).map((a) => ({
+    ...a,
+    current_balance: Number(a.current_balance ?? 0),
+  }));
+
+  const intiAccounts: CashAccountRow[] = (intiAccRes.data ?? []).map((a) => ({
+    ...a,
+    current_balance: Number(a.current_balance ?? 0),
+  }));
+
+  const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
+    ...d,
+    rab_budget: Number(d.rab_budget ?? 0),
+  }));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+          <ArrowLeftRight className="h-5 w-5" />
+        </div>
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Setoran Tahap 2 (Divisi &rarr; Inti)</h1>
+          <p className="text-sm text-slate-600">
+            {user.role === "INTI"
+              ? "Verifikasi antrean setoran divisi via bukti transfer privat (Signed URL), potongan admin bank, atau terima tunai darurat."
+              : `Kirim setoran kas Divisi ${user.divisionName ?? ""} ke rekening Bank Jago Inti dengan 1 foto bukti terkompresi (< 200 KB).`}
+          </p>
+        </div>
+      </div>
+
+      {batchesRes.error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+          Gagal memuat data setoran: {batchesRes.error.message}
+        </div>
+      )}
+
+      <SettlementsManager
+        userRole={user.role}
+        userDivisionId={user.divisionId}
+        jagoAccountInfo={settings.jagoAccountInfo}
+        collectedPayments={collectedPayments}
+        batches={batches}
+        divisiAccounts={divisiAccounts}
+        intiAccounts={intiAccounts}
+        divisions={divisions}
+      />
+    </div>
+  );
+}

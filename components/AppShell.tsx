@@ -8,6 +8,9 @@ import {
   Building2,
   Landmark,
   Users,
+  UserCheck,
+  ReceiptText,
+  ArrowLeftRight,
   LogOut,
   Wallet,
 } from "lucide-react";
@@ -31,9 +34,30 @@ const NAV_ITEMS: NavItem[] = [
     roles: ["INTI", "DIVISI", "DANUS"],
   },
   {
+    href: "/members",
+    label: "Anggota",
+    shortLabel: "Anggota",
+    icon: UserCheck,
+    roles: ["INTI", "DIVISI"],
+  },
+  {
+    href: "/cash",
+    label: "Kas Rutin",
+    shortLabel: "Kas",
+    icon: ReceiptText,
+    roles: ["INTI", "DIVISI"],
+  },
+  {
+    href: "/settlements",
+    label: "Setoran",
+    shortLabel: "Setoran",
+    icon: ArrowLeftRight,
+    roles: ["INTI", "DIVISI"],
+  },
+  {
     href: "/accounts",
     label: "Akun Kas",
-    shortLabel: "Akun Kas",
+    shortLabel: "Akun",
     icon: Landmark,
     roles: ["INTI"],
   },
@@ -195,8 +219,16 @@ export function AppShell({
         className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
       >
         <div
-          className="mx-auto grid max-w-lg"
-          style={{ gridTemplateColumns: `repeat(${visibleItems.length}, minmax(0, 1fr))` }}
+          className={
+            visibleItems.length > 5
+              ? "flex items-center overflow-x-auto px-1"
+              : "mx-auto grid max-w-lg"
+          }
+          style={
+            visibleItems.length <= 5
+              ? { gridTemplateColumns: `repeat(${visibleItems.length}, minmax(0, 1fr))` }
+              : undefined
+          }
         >
           {visibleItems.map((item) => {
             const Icon = item.icon;
@@ -207,8 +239,8 @@ export function AppShell({
                 key={item.href}
                 href={item.href}
                 className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition ${
-                  isActive ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
-                }`}
+                  visibleItems.length > 5 ? "min-w-[68px] shrink-0 px-2" : ""
+                } ${isActive ? "text-slate-900" : "text-slate-500 hover:text-slate-800"}`}
               >
                 <Icon className={`h-5 w-5 ${isActive ? "text-slate-900" : "text-slate-400"}`} />
                 <span className="truncate max-w-full px-1">{item.shortLabel}</span>
