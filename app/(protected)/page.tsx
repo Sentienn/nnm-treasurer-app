@@ -6,6 +6,10 @@ import {
   ArrowRight,
   ShieldCheck,
   CalendarDays,
+  ArrowLeftRight,
+  FileSpreadsheet,
+  Scale,
+  Clock,
 } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
@@ -13,6 +17,8 @@ import { formatRupiah, formatWibDate } from "@/lib/format";
 import type { CashAccountRow, WalletGroup } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+const IMPOSSIBLE_UUID = "00000000-0000-0000-0000-000000000000";
 
 interface WalletCardConfig {
   group: WalletGroup;
@@ -58,12 +64,22 @@ const WALLET_CONFIGS: Record<WalletGroup, WalletCardConfig> = {
   },
 };
 
+interface OperationalTaskCard {
+  href: string;
+  title: string;
+  value: string;
+  subtitle: string;
+  accentClass: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
 export default async function DashboardPage() {
   const user = await requireAuth();
   const supabase = getSupabaseAdmin();
+  const safeDivId = user.divisionId ?? IMPOSSIBLE_UUID;
 
   // Strict RBAC query scoping at database level
-  let query = supabase
+  let accountsQuery = supabase
     .from("cash_accounts")
     .select(
       "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at, division:divisions(id, name)"
@@ -77,25 +93,210 @@ export default async function DashboardPage() {
     visibleGroups = ["INTI_WALLET", "DIVISI_WALLET", "DANUS_WALLET"];
   } else if (user.role === "DIVISI") {
     visibleGroups = ["DIVISI_WALLET"];
-    query = query.eq("wallet_group", "DIVISI_WALLET");
-    if (user.divisionId) {
-      query = query.eq("division_id", user.divisionId);
-    } else {
-      // Safety fallback: never return other divisions' accounts
-      query = query.eq("id", "00000000-0000-0000-0000-000000000000");
-    }
+    accountsQuery = accountsQuery
+      .eq("wallet_group", "DIVISI_WALLET")
+      .eq("division_id", safeDivId);
   } else {
     visibleGroups = ["DANUS_WALLET"];
-    query = query.eq("wallet_group", "DANUS_WALLET");
+    accountsQuery = accountsQuery.eq("wallet_group", "DANUS_WALLET");
   }
 
-  const { data: rawAccounts, error } = await query;
+  // Parallel role-scoped operational summary queries
+  const [
+    accountsRes,
+    intiPendingSettlementsRes,
+    intiPendingExpensesRes,
+    openDanusSessionsRes,
+    intiOpenFinesRes,
+    divisiCollectedRes,
+    divisiBudgetRes,
+    divisiRabUsageRes,
+  ] = await Promise.all([
+    accountsQuery,
 
-  const accounts: CashAccountRow[] = (rawAccounts ?? []).map((row) => ({
+    user.role === "INTI"
+      ? supabase
+          .from("settlement_batches")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "PENDING")
+      : Promise.resolve({ count: 0, error: null }),
+
+    user.role === "INTI"
+      ? supabase
+          .from("expenses_and_transfers")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "PENDING")
+      : Promise.resolve({ count: 0, error: null }),
+
+    user.role === "INTI" || user.role === "DANUS"
+      ? supabase
+          .from("danus_sessions")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "OPEN")
+      : Promise.resolve({ count: 0, error: null }),
+
+    user.role === "INTI"
+      ? supabase
+          .from("fines_and_settlements")
+          .select("adjusted_amount, paid_amount")
+          .in("status", ["UNPAID", "PARTIAL"])
+      : Promise.resolve({ data: [], error: null }),
+
+    user.role === "DIVISI"
+      ? supabase
+          .from("member_payments")
+          .select("amount, member:members!inner(division_id)")
+          .eq("status", "COLLECTED_DIVISI")
+          .is("settlement_batch_id", null)
+          .eq("member.division_id", safeDivId)
+      : Promise.resolve({ data: [], error: null }),
+
+    user.role === "DIVISI"
+      ? supabase
+          .from("divisions")
+          .select("rab_budget")
+          .eq("id", safeDivId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+
+    user.role === "DIVISI"
+      ? supabase
+          .from("expenses_and_transfers")
+          .select("amount")
+          .eq("division_id", safeDivId)
+          .in("tx_type", ["RAB_EXPENSE", "REIMBURSE_REQUEST"])
+          .in("status", ["PENDING", "APPROVED"])
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  const accounts: CashAccountRow[] = (accountsRes.data ?? []).map((row) => ({
     ...row,
     current_balance: Number(row.current_balance ?? 0),
     division: Array.isArray(row.division) ? row.division[0] ?? null : row.division ?? null,
   }));
+
+  // Build clickable operational task cards per role
+  const taskCards: OperationalTaskCard[] = [];
+
+  if (user.role === "INTI") {
+    const pendingSettlementsCount = intiPendingSettlementsRes.count ?? 0;
+    const pendingExpensesCount = intiPendingExpensesRes.count ?? 0;
+    const openDanusCount = openDanusSessionsRes.count ?? 0;
+    const openFinesRows = intiOpenFinesRes.data ?? [];
+    const openFinesTotal = openFinesRows.reduce(
+      (sum, f) =>
+        sum + Math.max(0, Number(f.adjusted_amount ?? 0) - Number(f.paid_amount ?? 0)),
+      0
+    );
+
+    taskCards.push(
+      {
+        href: "/settlements",
+        title: "Setoran PENDING",
+        value: `${pendingSettlementsCount} batch`,
+        subtitle: "Menunggu verifikasi bukti transfer Bank Jago",
+        accentClass:
+          pendingSettlementsCount > 0
+            ? "border-amber-200 bg-amber-50/60 text-amber-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: ArrowLeftRight,
+      },
+      {
+        href: "/expenses",
+        title: "Pengeluaran PENDING",
+        value: `${pendingExpensesCount} pengajuan`,
+        subtitle: "RAB, Reimburse & Pindah Buku menunggu persetujuan",
+        accentClass:
+          pendingExpensesCount > 0
+            ? "border-indigo-200 bg-indigo-50/60 text-indigo-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: FileSpreadsheet,
+      },
+      {
+        href: "/danus",
+        title: "Sesi Danus OPEN",
+        value: `${openDanusCount} sesi`,
+        subtitle: "Sesi Dana Usaha yang sedang berjalan",
+        accentClass: "border-slate-200 bg-white text-slate-900",
+        icon: ShoppingBag,
+      },
+      {
+        href: "/fines",
+        title: "Piutang & Denda Aktif",
+        value: formatRupiah(openFinesTotal),
+        subtitle: `${openFinesRows.length} tagihan UNPAID / PARTIAL`,
+        accentClass:
+          openFinesTotal > 0
+            ? "border-rose-200 bg-rose-50/50 text-rose-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: Scale,
+      }
+    );
+  } else if (user.role === "DIVISI") {
+    const collectedRows = divisiCollectedRes.data ?? [];
+    const collectedTotal = collectedRows.reduce(
+      (sum, r) => sum + Math.trunc(Number(r.amount ?? 0)),
+      0
+    );
+    const rabBudget = Number(divisiBudgetRes.data?.rab_budget ?? 0);
+    const rabUsed = (divisiRabUsageRes.data ?? []).reduce(
+      (sum, r) => sum + Math.trunc(Number(r.amount ?? 0)),
+      0
+    );
+    const remainingRab = Math.max(0, rabBudget - rabUsed);
+
+    taskCards.push(
+      {
+        href: "/settlements",
+        title: "Kas Terkumpul Belum Disetor",
+        value: formatRupiah(collectedTotal),
+        subtitle: `${collectedRows.length} item COLLECTED_DIVISI siap disetor ke Inti`,
+        accentClass:
+          collectedTotal > 0
+            ? "border-amber-200 bg-amber-50/60 text-amber-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: ArrowLeftRight,
+      },
+      {
+        href: "/expenses",
+        title: "Sisa Pagu RAB Divisi",
+        value: formatRupiah(remainingRab),
+        subtitle: `Dari total pagu ${formatRupiah(rabBudget)} (terpakai/pending ${formatRupiah(rabUsed)})`,
+        accentClass: "border-emerald-200 bg-emerald-50/50 text-emerald-900",
+        icon: FileSpreadsheet,
+      }
+    );
+  } else {
+    const openDanusCount = openDanusSessionsRes.count ?? 0;
+    const danusProfitReady = accounts
+      .filter((a) => a.wallet_group === "DANUS_WALLET")
+      .reduce((sum, a) => sum + Math.trunc(a.current_balance), 0);
+
+    taskCards.push(
+      {
+        href: "/danus",
+        title: "Sesi Danus OPEN",
+        value: `${openDanusCount} sesi`,
+        subtitle: "Pantau pengambilan, pembayaran & tutup sesi Danus",
+        accentClass:
+          openDanusCount > 0
+            ? "border-amber-200 bg-amber-50/60 text-amber-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: Clock,
+      },
+      {
+        href: "/settlements",
+        title: "Saldo Profit Siap Disetor",
+        value: formatRupiah(danusProfitReady),
+        subtitle: "Saldo aktif DANUS_WALLET yang dapat disetor ke Bank Jago Inti",
+        accentClass:
+          danusProfitReady > 0
+            ? "border-emerald-200 bg-emerald-50/50 text-emerald-900"
+            : "border-slate-200 bg-white text-slate-900",
+        icon: ArrowLeftRight,
+      }
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -113,7 +314,8 @@ export default async function DashboardPage() {
               Halo, {user.fullName}
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Username <span className="font-mono font-medium text-slate-800">@{user.username}</span>{" "}
+              Username{" "}
+              <span className="font-mono font-medium text-slate-800">@{user.username}</span>{" "}
               &middot; Peran{" "}
               <span className="font-semibold text-slate-900">{user.role}</span>
               {user.divisionName ? ` — Divisi ${user.divisionName}` : ""}
@@ -127,11 +329,48 @@ export default async function DashboardPage() {
         </div>
       </section>
 
-      {error && (
+      {accountsRes.error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          Gagal memuat data saldo kas: {error.message}
+          Gagal memuat data saldo kas: {accountsRes.error.message}
         </div>
       )}
+
+      {/* Operational Task Summary (Role-scoped, directly clickable) */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Ringkasan Tugas Operasional</h2>
+          <p className="text-xs text-slate-500">
+            Klik kartu di bawah untuk langsung menuju halaman tindak lanjut.
+          </p>
+        </div>
+
+        <div
+          className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+            taskCards.length >= 4 ? "lg:grid-cols-4" : "max-w-3xl"
+          }`}
+        >
+          {taskCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <Link
+                key={card.href + card.title}
+                href={card.href}
+                className={`group flex flex-col justify-between rounded-2xl border p-4 shadow-sm hover:shadow transition ${card.accentClass}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs font-semibold opacity-80">{card.title}</p>
+                  <Icon className="h-4 w-4 shrink-0 opacity-70" />
+                </div>
+                <p className="mt-2 font-mono text-xl font-bold tracking-tight">{card.value}</p>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="text-[11px] opacity-75 leading-snug">{card.subtitle}</p>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5" />
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Strictly Separated Wallet Cards (NEVER summed together across groups) */}
       <section className="space-y-3">
@@ -194,7 +433,12 @@ export default async function DashboardPage() {
 
                 <div className="mt-5 border-t border-slate-100 pt-4">
                   <p className="text-xs font-medium text-slate-500">
-                    Total {group === "INTI_WALLET" ? "Dompet Inti" : group === "DIVISI_WALLET" ? "Dompet Divisi" : "Dompet Danus"}
+                    Total{" "}
+                    {group === "INTI_WALLET"
+                      ? "Dompet Inti"
+                      : group === "DIVISI_WALLET"
+                        ? "Dompet Divisi"
+                        : "Dompet Danus"}
                   </p>
                   <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900 font-mono">
                     {formatRupiah(groupSubtotal)}
@@ -232,12 +476,22 @@ export default async function DashboardPage() {
         </div>
       </section>
 
-      {/* Quick Master Links for INTI */}
+      {/* Quick Master & Reporting Links for INTI */}
       {user.role === "INTI" && (
         <section className="space-y-3">
-          <h2 className="text-base font-bold text-slate-900">Menu Master Fase 1 (Khusus INTI)</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <h2 className="text-base font-bold text-slate-900">Akses Cepat Master &amp; Pengawasan</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {[
+              {
+                href: "/reports",
+                title: "Laporan & Ekspor CSV/PDF",
+                desc: "Buku kas umum, rekap iuran 7 bulan, Danus & RAB",
+              },
+              {
+                href: "/audit-logs",
+                title: "Jejak Audit (Audit Logs)",
+                desc: "Telusuri riwayat mutasi & perbandingan old/new data",
+              },
               {
                 href: "/accounts",
                 title: "Master Akun Kas",

@@ -181,6 +181,8 @@ export interface SettlementBatchRow {
   verified_by: string | null;
   verified_at: string | null;
   rejection_reason: string | null;
+  ai_verification_status: AiVerificationStatus | null;
+  ai_detected_amount: number | null;
   created_at: string;
   division?: { id: string; name: string } | null;
   source_account?: { id: string; name: string; current_balance?: number } | null;
@@ -188,4 +190,156 @@ export interface SettlementBatchRow {
   submitter?: { id: string; full_name: string } | null;
   verifier?: { id: string; full_name: string } | null;
   payment_count?: number;
+}
+
+// ============================================================================
+// FASE 3 TYPES: DANUS, FINES & RECEIVABLES, EXPENSES & TRANSFERS
+// ============================================================================
+
+export type DanusCapitalSource = "INTI_CASH" | "PERSONAL_ADVANCE";
+
+export type DanusSessionStatus = "OPEN" | "CLOSED";
+
+export type DanusPickupStatus = "PENDING" | "TAKEN" | "FORFEITED";
+
+export type DanusPaymentStatus = "UNPAID" | "PAID_ON_TIME" | "PAID_LATE" | "DEBT";
+
+export type ExpenseTxType =
+  | "OPENING_BALANCE"
+  | "RAB_EXPENSE"
+  | "REIMBURSE_REQUEST"
+  | "DANUS_CAPITAL_SHORTFALL"
+  | "INTERNAL_TRANSFER"
+  | "BANK_ADMIN_FEE";
+
+export type ExpenseTxStatus = "PENDING" | "APPROVED" | "REJECTED" | "VOIDED";
+
+export interface DanusSettingsConfig {
+  danusUnitPrice: number;
+  danusLateFine: number;
+  danusCutoffTime: string;
+}
+
+export interface DanusParticipantRow {
+  id: string;
+  session_id: string;
+  member_id: string;
+  pickup_status: DanusPickupStatus;
+  payment_status: DanusPaymentStatus;
+  amount_paid: number;
+  fine_generated: boolean;
+  member?: {
+    id: string;
+    full_name: string;
+    nim: string;
+    division_id: string;
+    division?: { id: string; name: string } | null;
+  } | null;
+}
+
+export interface DanusSessionRow {
+  id: string;
+  title: string;
+  session_date: string;
+  cutoff_at: string;
+  unit_price: number;
+  late_fine_amount: number;
+  capital_source: DanusCapitalSource;
+  capital_account_id: string | null;
+  capital_amount: number;
+  capital_owner_name: string | null;
+  total_gross_revenue: number;
+  capital_reimbursed: number;
+  capital_shortfall: number;
+  status: DanusSessionStatus;
+  closed_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  capital_account?: { id: string; name: string } | null;
+  creator?: { id: string; full_name: string } | null;
+  participants: DanusParticipantRow[];
+}
+
+export interface FineWithMemberRow extends FineAndSettlementRow {
+  member?: {
+    id: string;
+    full_name: string;
+    nim: string;
+    division_id: string;
+    status: MemberStatus;
+    division?: { id: string; name: string } | null;
+  } | null;
+  creator?: { id: string; full_name: string } | null;
+}
+
+export interface ExpenseAndTransferRow {
+  id: string;
+  tx_type: ExpenseTxType;
+  division_id: string | null;
+  source_account_id: string | null;
+  target_account_id: string | null;
+  amount: number;
+  description: string;
+  receipt_image_path: string | null;
+  status: ExpenseTxStatus;
+  requested_by: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  void_reason: string | null;
+  created_at: string;
+  division?: { id: string; name: string } | null;
+  source_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
+  target_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
+  requester?: { id: string; full_name: string } | null;
+  approver?: { id: string; full_name: string } | null;
+}
+
+export interface DivisionRabSummary {
+  id: string;
+  name: string;
+  rab_budget: number;
+  used_approved: number;
+  used_pending: number;
+  remaining_rab: number;
+}
+
+// ============================================================================
+// FASE 4 TYPES: GEMINI AI VERIFICATION & AUDIT LOGS
+// ============================================================================
+
+export type AiVerificationStatus = "MATCH" | "MISMATCH" | "UNREADABLE" | "FAILED";
+
+export type AiConfidenceLevel = "HIGH" | "MEDIUM" | "LOW";
+
+export interface ReceiptAiAnalysis {
+  is_valid_receipt: boolean;
+  detected_amount: number | null;
+  detected_bank_or_merchant: string | null;
+  confidence: AiConfidenceLevel;
+  notes: string;
+}
+
+export interface ReceiptAiCheckPayload {
+  status: AiVerificationStatus;
+  expectedAmount: number;
+  analysis: ReceiptAiAnalysis | null;
+  errorMessage?: string;
+}
+
+export interface AuditLogRow {
+  id: string;
+  actor_user_id: string | null;
+  action: string;
+  table_name: string;
+  record_id: string | null;
+  old_data: Record<string, unknown> | null;
+  new_data: Record<string, unknown> | null;
+  reason: string | null;
+  created_at: string;
+  actor?: {
+    id: string;
+    full_name: string;
+    username: string;
+    role: UserRole;
+  } | null;
 }

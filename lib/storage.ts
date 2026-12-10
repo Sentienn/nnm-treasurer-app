@@ -117,3 +117,37 @@ export async function deleteReceiptFile(path: string | null | undefined): Promis
 
   return true;
 }
+
+/**
+ * Downloads a receipt file from the private `receipts` bucket on the server
+ * (e.g. for server-only Gemini AI advisory verification).
+ */
+export async function downloadReceiptFile(
+  path: string
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const cleanPath = path.trim();
+  if (!cleanPath) {
+    throw new Error("Path file bukti tidak valid.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.storage.from(RECEIPTS_BUCKET).download(cleanPath);
+
+  if (error || !data) {
+    throw new Error(
+      `Gagal mengunduh file bukti dari Storage: ${error?.message ?? "File tidak ditemukan."}`
+    );
+  }
+
+  const arrayBuffer = await data.arrayBuffer();
+  const ext = cleanPath.split(".").pop()?.toLowerCase();
+  const fallbackMime =
+    ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+  const mimeType =
+    data.type && data.type.startsWith("image/") ? data.type.toLowerCase() : fallbackMime;
+
+  return {
+    buffer: Buffer.from(arrayBuffer),
+    mimeType,
+  };
+}

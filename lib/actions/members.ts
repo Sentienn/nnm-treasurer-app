@@ -147,6 +147,154 @@ export async function createMemberAction(
   return { success: true, message: `Anggota "${data.full_name}" berhasil ditambahkan.` };
 }
 
+const bulkImportRowSchema = z.object({
+  fullName: createMemberSchema.shape.fullName,
+  nim: createMemberSchema.shape.nim,
+  divisionId: createMemberSchema.shape.divisionId,
+});
+
+const bulkImportMembersSchema = z
+  .array(bulkImportRowSchema)
+  .min(1, "Minimal 1 baris anggota valid untuk diimpor.")
+  .max(500, "Maksimal 500 anggota per sekali impor.");
+
+export async function bulkImportMembersAction(
+  rows: Array<{ fullName: string; nim: string; divisionId: string }>
+): Promise<ActionResult<{ insertedCount: number; skippedDuplicates: string[] }>> {
+  const auth = await requireActionAuth(["INTI"]);
+  if (auth.error || !auth.session) {
+    return { success: false, error: auth.error ?? "Akses ditolak." };
+  }
+
+  const parsed = bulkImportMembersSchema.safeParse(rows);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Data impor massal anggota tidak valid.",
+    };
+  }
+
+  // Deduplicate by NIM within batch (preserve first occurrence)
+  const seenNims = new Set<string>();
+  const uniqueRows: Array<{ fullName: string; nim: string; divisionId: string }> = [];
+  const skippedDuplicates: string[] = [];
+
+  for (const row of parsed.data) {
+    const key = row.nim.toLowerCase();
+    if (seenNims.has(key)) {
+      skippedDuplicates.push(row.nim);
+      continue;
+    }
+    seenNims.add(key);
+    uniqueRows.push(row);
+  }
+
+  const supabase = getSupabaseAdmin();
+
+  // Validate all referenced divisions are active
+  const divisionIds = Array.from(new Set(uniqueRows.map((r) => r.divisionId)));
+  const { data: activeDivisions, error: divErr } = await supabase
+    .from("divisions")
+    .select("id, name")
+    .in("id", divisionIds)
+    .eq("is_active", true);
+
+  if (divErr) {
+    return { success: false, error: `Gagal memvalidasi divisi: ${divErr.message}` };
+  }
+
+  const activeDivSet = new Set((activeDivisions ?? []).map((d) => d.id));
+  const invalidDivRow = uniqueRows.find((r) => !activeDivSet.has(r.divisionId));
+  if (invalidDivRow) {
+    return {
+      success: false,
+      error: `Divisi untuk anggota "${invalidDivRow.fullName}" tidak ditemukan atau sudah nonaktif.`,
+    };
+  }
+
+  // Check existing NIMs in database so we skip duplicates cleanly
+  const allNims = uniqueRows.map((r) => r.nim);
+  const { data: existingMembers, error: existingErr } = await supabase
+    .from("members")
+    .select("nim")
+    .in("nim", allNims);
+
+  if (existingErr) {
+    return { success: false, error: `Gagal memeriksa NIM terdaftar: ${existingErr.message}` };
+  }
+
+  const existingNimSet = new Set((existingMembers ?? []).map((m) => m.nim.toLowerCase()));
+  const toInsert = [];
+
+  for (const row of uniqueRows) {
+    if (existingNimSet.has(row.nim.toLowerCase())) {
+      skippedDuplicates.push(row.nim);
+      continue;
+    }
+    toInsert.push({
+      full_name: row.fullName,
+      nim: row.nim,
+      division_id: row.divisionId,
+      status: "ACTIVE" as const,
+    });
+  }
+
+  if (toInsert.length === 0) {
+    return {
+      success: false,
+      error: "Semua NIM pada data impor sudah terdaftar di sistem.",
+    };
+  }
+
+  const { data: inserted, error: insertErr } = await supabase
+    .from("members")
+    .insert(toInsert)
+    .select("id, nim");
+
+  if (insertErr) {
+    if (insertErr.code === "23505") {
+      return {
+        success: false,
+        error: "Terdapat NIM duplikat yang sudah terdaftar. Muat ulang halaman lalu coba lagi.",
+      };
+    }
+    return { success: false, error: insertErr.message ?? "Gagal menyimpan data impor anggota." };
+  }
+
+  const insertedCount = inserted?.length ?? toInsert.length;
+
+  await writeAuditLog({
+    actorUserId: auth.session.id,
+    action: "BULK_IMPORT_MEMBERS",
+    tableName: "members",
+    recordId: null,
+    oldData: null,
+    newData: {
+      inserted_count: insertedCount,
+      skipped_duplicates_count: skippedDuplicates.length,
+      sample_nims: (inserted ?? []).slice(0, 20).map((m) => m.nim),
+    },
+    reason: `Impor massal ${insertedCount} anggota baru melalui halaman /members`,
+  });
+
+  revalidatePath("/members");
+  revalidatePath("/cash");
+
+  const skipNote =
+    skippedDuplicates.length > 0
+      ? ` (${skippedDuplicates.length} NIM duplikat/sudah terdaftar dilewati)`
+      : "";
+
+  return {
+    success: true,
+    message: `Berhasil mengimpor ${insertedCount} anggota baru${skipNote}.`,
+    data: {
+      insertedCount,
+      skippedDuplicates,
+    },
+  };
+}
+
 export async function updateMemberAction(
   _prevState: ActionResult | null,
   formData: FormData

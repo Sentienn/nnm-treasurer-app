@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
+import { formatRupiah } from "@/lib/format";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type { ActionResult } from "@/lib/types";
 
@@ -19,6 +20,14 @@ const divisionInputSchema = z.object({
     .regex(/^\d+$/, "Pagu RAB harus berupa bilangan bulat Rupiah (>= 0).")
     .transform((v) => Number(v))
     .refine((n) => Number.isSafeInteger(n) && n >= 0, "Pagu RAB tidak valid."),
+});
+
+const updateDivisionSchema = divisionInputSchema.extend({
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Alasan perubahan nama / pagu RAB wajib diisi minimal 3 karakter.")
+    .max(250, "Alasan perubahan maksimal 250 karakter."),
 });
 
 export async function createDivisionAction(
@@ -92,9 +101,10 @@ export async function updateDivisionAction(
     return { success: false, error: "ID divisi tidak valid." };
   }
 
-  const parsed = divisionInputSchema.safeParse({
+  const parsed = updateDivisionSchema.safeParse({
     name: formData.get("name"),
     rabBudget: formData.get("rabBudget") || "0",
+    reason: formData.get("reason"),
   });
 
   if (!parsed.success) {
@@ -113,6 +123,35 @@ export async function updateDivisionAction(
 
   if (fetchError || !existing) {
     return { success: false, error: "Divisi tidak ditemukan." };
+  }
+
+  // Validasi anti-negatif pagu RAB: tidak boleh lebih kecil dari total RAB_EXPENSE + REIMBURSE_REQUEST (PENDING/APPROVED)
+  const { data: committedRows, error: committedErr } = await supabase
+    .from("expenses_and_transfers")
+    .select("amount")
+    .eq("division_id", id)
+    .in("tx_type", ["RAB_EXPENSE", "REIMBURSE_REQUEST"])
+    .in("status", ["PENDING", "APPROVED"]);
+
+  if (committedErr) {
+    return {
+      success: false,
+      error: `Gagal memeriksa realisasi pagu RAB divisi: ${committedErr.message}`,
+    };
+  }
+
+  const totalCommittedRab = (committedRows ?? []).reduce(
+    (sum, row) => sum + Number(row.amount ?? 0),
+    0
+  );
+
+  if (parsed.data.rabBudget < totalCommittedRab) {
+    return {
+      success: false,
+      error: `Pagu RAB tidak dapat diturunkan di bawah total pengeluaran & pengajuan berjalan divisi (${formatRupiah(
+        totalCommittedRab
+      )}).`,
+    };
   }
 
   const { data: updated, error: updateError } = await supabase
@@ -144,11 +183,13 @@ export async function updateDivisionAction(
     newData: {
       name: updated.name,
       rab_budget: Number(updated.rab_budget),
+      committed_rab_at_update: totalCommittedRab,
     },
-    reason: "Perubahan nama / pagu RAB divisi",
+    reason: parsed.data.reason,
   });
 
   revalidatePath("/divisions");
+  revalidatePath("/expenses");
   return { success: true, message: `Divisi "${updated.name}" berhasil diperbarui.` };
 }
 

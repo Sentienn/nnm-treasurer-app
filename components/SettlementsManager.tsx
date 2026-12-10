@@ -10,21 +10,27 @@ import {
   Upload,
   Banknote,
   Building2,
+  Sparkles,
+  RefreshCw,
   X,
 } from "lucide-react";
 import {
   approveSettlementBatchAction,
+  createDanusSettlementBatchAction,
   createSettlementBatchAction,
   getSettlementReceiptUrlAction,
   rejectSettlementBatchAction,
+  rescanSettlementAiAction,
 } from "@/lib/actions/settlements";
 import { compressReceiptImage } from "@/lib/image-compression";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
 import type {
   ActionResult,
+  AiVerificationStatus,
   CashAccountRow,
   DivisionRow,
   MemberPaymentRow,
+  ReceiptAiCheckPayload,
   SettlementBatchRow,
   SettlementBatchStatus,
   SettlementMethod,
@@ -38,6 +44,7 @@ interface SettlementsManagerProps {
   collectedPayments: MemberPaymentRow[];
   batches: SettlementBatchRow[];
   divisiAccounts: CashAccountRow[];
+  danusAccounts: CashAccountRow[];
   intiAccounts: CashAccountRow[];
   divisions: DivisionRow[];
 }
@@ -55,6 +62,31 @@ function batchStatusBadge(status: SettlementBatchStatus): string {
   }
 }
 
+function aiStatusBadge(status: AiVerificationStatus): { label: string; className: string } {
+  switch (status) {
+    case "MATCH":
+      return {
+        label: "AI: COCOK",
+        className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+      };
+    case "MISMATCH":
+      return {
+        label: "AI: SELISIH",
+        className: "bg-rose-50 text-rose-700 border-rose-200",
+      };
+    case "UNREADABLE":
+      return {
+        label: "AI: TIDAK TERBACA",
+        className: "bg-amber-50 text-amber-700 border-amber-200",
+      };
+    case "FAILED":
+      return {
+        label: "AI: GAGAL",
+        className: "bg-slate-100 text-slate-600 border-slate-200",
+      };
+  }
+}
+
 export function SettlementsManager({
   userRole,
   userDivisionId,
@@ -62,10 +94,18 @@ export function SettlementsManager({
   collectedPayments,
   batches,
   divisiAccounts,
+  danusAccounts,
   intiAccounts,
   divisions,
 }: SettlementsManagerProps) {
   const isInti = userRole === "INTI";
+  const isDanus = userRole === "DANUS";
+
+  // DANUS profit settlement state
+  const [danusSourceAccountId, setDanusSourceAccountId] = useState<string>(
+    danusAccounts[0]?.id ?? ""
+  );
+  const [danusAmount, setDanusAmount] = useState<string>("");
 
   // Submission state (used by DIVISI for TRANSFER_JAGO, or INTI for CASH_EMERGENCY_INTI)
   const [selectedDivisionId, setSelectedDivisionId] = useState<string>(
@@ -90,6 +130,10 @@ export function SettlementsManager({
   } | null>(null);
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
   const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [rescanningId, setRescanningId] = useState<string | null>(null);
+  const [aiDetailsByBatch, setAiDetailsByBatch] = useState<Record<string, ReceiptAiCheckPayload>>(
+    {}
+  );
 
   const [approveState, approveAction, isApproving] = useActionState(
     approveSettlementBatchAction,
@@ -144,6 +188,15 @@ export function SettlementsManager({
   const effectiveSourceAccountId = eligibleSourceAccounts.some((a) => a.id === sourceAccountId)
     ? sourceAccountId
     : eligibleSourceAccounts[0]?.id ?? "";
+
+  const effectiveDanusSourceAccountId = danusAccounts.some((a) => a.id === danusSourceAccountId)
+    ? danusSourceAccountId
+    : danusAccounts[0]?.id ?? "";
+
+  const selectedDanusAccount = useMemo(
+    () => danusAccounts.find((a) => a.id === effectiveDanusSourceAccountId) ?? null,
+    [danusAccounts, effectiveDanusSourceAccountId]
+  );
 
   const targetAccountPool = isInti ? intiCashAccounts : activeIntiAccounts;
   const effectiveTargetAccountId = targetAccountPool.some((a) => a.id === targetAccountId)
@@ -257,6 +310,56 @@ export function SettlementsManager({
     }
   }
 
+  async function handleSubmitDanusBatch(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitResult(null);
+
+    if (!effectiveDanusSourceAccountId || !effectiveTargetAccountId) {
+      setSubmitResult({
+        success: false,
+        error: "Akun sumber DANUS_WALLET dan akun tujuan INTI_WALLET wajib dipilih.",
+      });
+      return;
+    }
+
+    const parsedAmount = Number(danusAmount);
+    if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) {
+      setSubmitResult({
+        success: false,
+        error: "Nominal setoran profit Danus harus berupa bilangan bulat lebih dari Rp 0.",
+      });
+      return;
+    }
+
+    if (!proofFile) {
+      setSubmitResult({
+        success: false,
+        error: "Unggah 1 foto bukti transfer Bank Jago terlebih dahulu.",
+      });
+      return;
+    }
+
+    setIsSubmittingBatch(true);
+    try {
+      const fd = new FormData();
+      fd.set("sourceAccountId", effectiveDanusSourceAccountId);
+      fd.set("targetAccountId", effectiveTargetAccountId);
+      fd.set("amount", String(parsedAmount));
+      fd.set("method", "TRANSFER_JAGO");
+      fd.set("proofFile", proofFile);
+
+      const res = await createDanusSettlementBatchAction(fd);
+      setSubmitResult(res);
+      if (res.success) {
+        setDanusAmount("");
+        setProofFile(null);
+        setProofInfo("");
+      }
+    } finally {
+      setIsSubmittingBatch(false);
+    }
+  }
+
   async function handleViewReceipt(batchId: string) {
     setReceiptError(null);
     setLoadingReceiptId(batchId);
@@ -269,6 +372,23 @@ export function SettlementsManager({
       setReceiptModal({ batchId, url: res.data.signedUrl });
     } finally {
       setLoadingReceiptId(null);
+    }
+  }
+
+  async function handleRescanAi(batchId: string) {
+    setReceiptError(null);
+    setRescanningId(batchId);
+    try {
+      const res = await rescanSettlementAiAction(batchId);
+      if (!res.success) {
+        setReceiptError(res.error ?? "Gagal memindai ulang bukti dengan AI.");
+        return;
+      }
+      if (res.data) {
+        setAiDetailsByBatch((prev) => ({ ...prev, [batchId]: res.data! }));
+      }
+    } finally {
+      setRescanningId(null);
     }
   }
 
@@ -511,9 +631,17 @@ export function SettlementsManager({
                   >
                     {b.status}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      b.source_wallet === "DANUS_WALLET"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-slate-100 text-slate-700"
+                    }`}
+                  >
                     <Building2 className="h-3 w-3" />
-                    {b.division?.name ?? "-"}
+                    {b.source_wallet === "DANUS_WALLET"
+                      ? "Profit Danus"
+                      : b.division?.name ?? "-"}
                   </span>
                   <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
                     {b.method === "CASH_EMERGENCY_INTI"
@@ -554,6 +682,77 @@ export function SettlementsManager({
               </div>
             </div>
 
+            {/* Advisory Gemini AI Verification Indicator */}
+            {b.method === "TRANSFER_JAGO" && (b.ai_verification_status || aiDetailsByBatch[b.id]) && (() => {
+              const live = aiDetailsByBatch[b.id];
+              const aiStatus = live?.status ?? b.ai_verification_status;
+              const detectedAmount = live
+                ? live.analysis?.detected_amount ?? null
+                : b.ai_detected_amount;
+              if (!aiStatus) return null;
+              const badge = aiStatusBadge(aiStatus);
+              const diff =
+                detectedAmount !== null ? Math.trunc(detectedAmount) - Math.trunc(b.total_amount) : null;
+
+              return (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {badge.label}
+                      </span>
+                      {live?.analysis?.confidence && (
+                        <span className="text-[11px] text-slate-500">
+                          Keyakinan: <strong>{live.analysis.confidence}</strong>
+                        </span>
+                      )}
+                      {live?.analysis?.detected_bank_or_merchant && (
+                        <span className="text-[11px] text-slate-600">
+                          Bank/Sumber: <strong>{live.analysis.detected_bank_or_merchant}</strong>
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400">Asisten AI (Advisory)</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px]">
+                    <span className="text-slate-600">
+                      Input: <strong className="text-slate-900">{formatRupiah(b.total_amount)}</strong>
+                    </span>
+                    <span className="text-slate-600">
+                      Deteksi AI:{" "}
+                      <strong
+                        className={
+                          aiStatus === "MATCH"
+                            ? "text-emerald-700"
+                            : aiStatus === "MISMATCH"
+                              ? "text-rose-700"
+                              : "text-slate-700"
+                        }
+                      >
+                        {detectedAmount !== null ? formatRupiah(detectedAmount) : "Tidak terdeteksi"}
+                      </strong>
+                    </span>
+                    {aiStatus === "MISMATCH" && diff !== null && (
+                      <span className="font-semibold text-rose-700">
+                        Selisih: {diff > 0 ? `+${formatRupiah(diff)}` : formatRupiah(diff)}
+                      </span>
+                    )}
+                  </div>
+
+                  {live?.analysis?.notes && (
+                    <p className="text-[11px] text-slate-600">{live.analysis.notes}</p>
+                  )}
+                  {live?.errorMessage && (
+                    <p className="text-[11px] text-amber-700">{live.errorMessage}</p>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
               {b.proof_image_path && (
                 <button
@@ -564,6 +763,20 @@ export function SettlementsManager({
                 >
                   <Eye className="h-3.5 w-3.5" />
                   {loadingReceiptId === b.id ? "Memuat..." : "Lihat Bukti Transfer"}
+                </button>
+              )}
+
+              {isInti && b.status === "PENDING" && b.proof_image_path && (
+                <button
+                  type="button"
+                  disabled={rescanningId === b.id}
+                  onClick={() => handleRescanAi(b.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${rescanningId === b.id ? "animate-spin" : ""}`}
+                  />
+                  {rescanningId === b.id ? "Memindai AI..." : "Pindai Ulang AI"}
                 </button>
               )}
 
@@ -624,8 +837,140 @@ export function SettlementsManager({
         </div>
       )}
 
+      {/* DANUS View: Net Profit Settlement Form + Danus Batch History */}
+      {isDanus && (
+        <>
+          <form
+            onSubmit={handleSubmitDanusBatch}
+            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Ajukan Setoran Profit Bersih Danus (Transfer Bank Jago)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Rekening tujuan Inti: {jagoAccountInfo}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Akun Sumber (DANUS_WALLET) *
+                </label>
+                <select
+                  value={effectiveDanusSourceAccountId}
+                  onChange={(e) => setDanusSourceAccountId(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                >
+                  {danusAccounts.length === 0 && (
+                    <option value="">Belum ada akun DANUS_WALLET aktif</option>
+                  )}
+                  {danusAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} (Saldo: {formatRupiah(a.current_balance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Akun Tujuan (INTI_WALLET) *
+                </label>
+                <select
+                  value={effectiveTargetAccountId}
+                  onChange={(e) => setTargetAccountId(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                >
+                  {activeIntiAccounts.length === 0 && (
+                    <option value="">Belum ada akun INTI_WALLET aktif</option>
+                  )}
+                  {activeIntiAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} [{a.account_type}]
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Nominal Profit Bersih Disetor (Rp bulat) *
+                </label>
+                {selectedDanusAccount && selectedDanusAccount.current_balance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDanusAmount(String(selectedDanusAccount.current_balance))}
+                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                  >
+                    Isi Penuh ({formatRupiah(selectedDanusAccount.current_balance)})
+                  </button>
+                )}
+              </div>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                required
+                value={danusAmount}
+                onChange={(e) => setDanusAmount(e.target.value)}
+                placeholder="Contoh: 250000"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono text-slate-900"
+              />
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Foto Bukti Transfer Bank Jago (Otomatis dikompres &lt; 200 KB) *
+              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                  <Upload className="h-4 w-4" />
+                  {isCompressing ? "Mengompres..." : "Pilih Gambar Bukti"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+                {proofInfo && <span className="text-xs text-emerald-700 font-medium">{proofInfo}</span>}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={
+                  isSubmittingBatch ||
+                  isCompressing ||
+                  !effectiveDanusSourceAccountId ||
+                  !effectiveTargetAccountId ||
+                  !danusAmount
+                }
+                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition"
+              >
+                <Send className="h-4 w-4" />
+                {isSubmittingBatch ? "Mengirim Batch..." : "Kirim Setoran Profit Danus"}
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-3">
+            <h2 className="text-base font-bold text-slate-900">Riwayat Setoran Profit Danus</h2>
+            {renderBatchList(batches, "Belum ada riwayat setoran profit Danus.")}
+          </div>
+        </>
+      )}
+
       {/* DIVISI View: Submission Form + Own Batch History */}
-      {!isInti && (
+      {!isInti && !isDanus && (
         <>
           {renderBatchSubmissionForm("TRANSFER_JAGO")}
           <div className="space-y-3">
@@ -709,7 +1054,9 @@ export function SettlementsManager({
 
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
               <p className="font-bold text-slate-900">
-                Divisi {approveTarget.division?.name ?? "-"}
+                {approveTarget.source_wallet === "DANUS_WALLET"
+                  ? "Setoran Profit Danus"
+                  : `Divisi ${approveTarget.division?.name ?? "-"}`}
               </p>
               <p className="text-slate-600">
                 Akun Sumber: <strong>{approveTarget.source_account?.name ?? "-"}</strong>

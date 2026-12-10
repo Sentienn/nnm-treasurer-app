@@ -13,15 +13,14 @@ import type {
 export const dynamic = "force-dynamic";
 
 export default async function SettlementsPage() {
-  const user = await requireAuth(["INTI", "DIVISI"]);
+  const user = await requireAuth(["INTI", "DIVISI", "DANUS"]);
   const supabase = getSupabaseAdmin();
 
   let batchesQuery = supabase
     .from("settlement_batches")
     .select(
-      "id, source_wallet, division_id, source_account_id, target_account_id, submitted_by, total_amount, admin_fee_deduction, net_received, method, proof_image_path, status, verified_by, verified_at, rejection_reason, created_at, division:divisions(id, name), source_account:cash_accounts!settlement_batches_source_account_id_fkey(id, name, current_balance), target_account:cash_accounts!settlement_batches_target_account_id_fkey(id, name, account_type), submitter:users!settlement_batches_submitted_by_fkey(id, full_name), verifier:users!settlement_batches_verified_by_fkey(id, full_name)"
+      "id, source_wallet, division_id, source_account_id, target_account_id, submitted_by, total_amount, admin_fee_deduction, net_received, method, proof_image_path, status, verified_by, verified_at, rejection_reason, ai_verification_status, ai_detected_amount, created_at, division:divisions(id, name), source_account:cash_accounts!settlement_batches_source_account_id_fkey(id, name, current_balance), target_account:cash_accounts!settlement_batches_target_account_id_fkey(id, name, account_type), submitter:users!settlement_batches_submitted_by_fkey(id, full_name), verifier:users!settlement_batches_verified_by_fkey(id, full_name)"
     )
-    .eq("source_wallet", "DIVISI_WALLET")
     .order("created_at", { ascending: false })
     .limit(100);
 
@@ -35,6 +34,7 @@ export default async function SettlementsPage() {
     .order("name", { ascending: true });
 
   if (user.role === "DIVISI") {
+    batchesQuery = batchesQuery.eq("source_wallet", "DIVISI_WALLET");
     if (user.divisionId) {
       batchesQuery = batchesQuery.eq("division_id", user.divisionId);
       divisiAccountsQuery = divisiAccountsQuery.eq("division_id", user.divisionId);
@@ -42,20 +42,34 @@ export default async function SettlementsPage() {
       batchesQuery = batchesQuery.eq("id", "00000000-0000-0000-0000-000000000000");
       divisiAccountsQuery = divisiAccountsQuery.eq("id", "00000000-0000-0000-0000-000000000000");
     }
+  } else if (user.role === "DANUS") {
+    batchesQuery = batchesQuery.eq("source_wallet", "DANUS_WALLET");
   }
 
-  const [batchesRes, collectedRes, divisiAccRes, intiAccRes, divisionsRes, settings] =
+  const [batchesRes, collectedRes, divisiAccRes, danusAccRes, intiAccRes, divisionsRes, settings] =
     await Promise.all([
       batchesQuery,
-      supabase
-        .from("member_payments")
-        .select(
-          "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
-        )
-        .eq("status", "COLLECTED_DIVISI")
-        .is("settlement_batch_id", null)
-        .order("created_at", { ascending: true }),
-      divisiAccountsQuery,
+      user.role === "DANUS"
+        ? Promise.resolve({ data: [], error: null })
+        : supabase
+            .from("member_payments")
+            .select(
+              "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
+            )
+            .eq("status", "COLLECTED_DIVISI")
+            .is("settlement_batch_id", null)
+            .order("created_at", { ascending: true }),
+      user.role === "DANUS" ? Promise.resolve({ data: [], error: null }) : divisiAccountsQuery,
+      user.role === "DIVISI"
+        ? Promise.resolve({ data: [], error: null })
+        : supabase
+            .from("cash_accounts")
+            .select(
+              "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
+            )
+            .eq("wallet_group", "DANUS_WALLET")
+            .eq("is_active", true)
+            .order("name", { ascending: true }),
       supabase
         .from("cash_accounts")
         .select(
@@ -72,16 +86,18 @@ export default async function SettlementsPage() {
       getFeeSettingsConfig(),
     ]);
 
-  // Count payments per batch
+  // Count payments per DIVISI batch
   const rawBatches = batchesRes.data ?? [];
-  const batchIds = rawBatches.map((b) => b.id);
+  const divisiBatchIds = rawBatches
+    .filter((b) => b.source_wallet === "DIVISI_WALLET")
+    .map((b) => b.id);
   const paymentCountMap = new Map<string, number>();
 
-  if (batchIds.length > 0) {
+  if (divisiBatchIds.length > 0) {
     const { data: batchPayments } = await supabase
       .from("member_payments")
       .select("settlement_batch_id")
-      .in("settlement_batch_id", batchIds);
+      .in("settlement_batch_id", divisiBatchIds);
 
     for (const row of batchPayments ?? []) {
       if (row.settlement_batch_id) {
@@ -98,6 +114,11 @@ export default async function SettlementsPage() {
     total_amount: Number(b.total_amount ?? 0),
     admin_fee_deduction: Number(b.admin_fee_deduction ?? 0),
     net_received: Number(b.net_received ?? 0),
+    ai_verification_status: (b.ai_verification_status as SettlementBatchRow["ai_verification_status"]) ?? null,
+    ai_detected_amount:
+      b.ai_detected_amount !== null && b.ai_detected_amount !== undefined
+        ? Number(b.ai_detected_amount)
+        : null,
     division: Array.isArray(b.division) ? b.division[0] ?? null : b.division ?? null,
     source_account: Array.isArray(b.source_account)
       ? b.source_account[0] ?? null
@@ -107,7 +128,8 @@ export default async function SettlementsPage() {
       : b.target_account ?? null,
     submitter: Array.isArray(b.submitter) ? b.submitter[0] ?? null : b.submitter ?? null,
     verifier: Array.isArray(b.verifier) ? b.verifier[0] ?? null : b.verifier ?? null,
-    payment_count: paymentCountMap.get(b.id) ?? 0,
+    payment_count:
+      b.source_wallet === "DIVISI_WALLET" ? paymentCountMap.get(b.id) ?? 0 : undefined,
   }));
 
   const collectedPayments: MemberPaymentRow[] = (collectedRes.data ?? [])
@@ -124,11 +146,14 @@ export default async function SettlementsPage() {
         member: rawMember ? { ...rawMember, division: memberDiv } : null,
       };
     })
-    .filter((p) =>
-      user.role === "DIVISI" ? p.member?.division_id === user.divisionId : true
-    );
+    .filter((p) => (user.role === "DIVISI" ? p.member?.division_id === user.divisionId : true));
 
   const divisiAccounts: CashAccountRow[] = (divisiAccRes.data ?? []).map((a) => ({
+    ...a,
+    current_balance: Number(a.current_balance ?? 0),
+  }));
+
+  const danusAccounts: CashAccountRow[] = (danusAccRes.data ?? []).map((a) => ({
     ...a,
     current_balance: Number(a.current_balance ?? 0),
   }));
@@ -150,11 +175,17 @@ export default async function SettlementsPage() {
           <ArrowLeftRight className="h-5 w-5" />
         </div>
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Setoran Tahap 2 (Divisi &rarr; Inti)</h1>
+          <h1 className="text-xl font-bold text-slate-900">
+            {user.role === "DANUS"
+              ? "Setoran Profit Danus (Danus → Inti)"
+              : "Setoran Tahap 2 (Divisi & Danus → Inti)"}
+          </h1>
           <p className="text-sm text-slate-600">
             {user.role === "INTI"
-              ? "Verifikasi antrean setoran divisi via bukti transfer privat (Signed URL), potongan admin bank, atau terima tunai darurat."
-              : `Kirim setoran kas Divisi ${user.divisionName ?? ""} ke rekening Bank Jago Inti dengan 1 foto bukti terkompresi (< 200 KB).`}
+              ? "Verifikasi antrean setoran Divisi & Profit Danus via bukti transfer privat (Signed URL), potongan admin bank, atau terima tunai darurat."
+              : user.role === "DANUS"
+                ? "Kirim setoran profit bersih dari DANUS_WALLET ke rekening Bank Jago Inti dengan 1 foto bukti terkompresi (< 200 KB)."
+                : `Kirim setoran kas Divisi ${user.divisionName ?? ""} ke rekening Bank Jago Inti dengan 1 foto bukti terkompresi (< 200 KB).`}
           </p>
         </div>
       </div>
@@ -172,6 +203,7 @@ export default async function SettlementsPage() {
         collectedPayments={collectedPayments}
         batches={batches}
         divisiAccounts={divisiAccounts}
+        danusAccounts={danusAccounts}
         intiAccounts={intiAccounts}
         divisions={divisions}
       />

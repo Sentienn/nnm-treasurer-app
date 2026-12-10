@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import type { FeeSettingsConfig } from "@/lib/types";
+import type { DanusSettingsConfig, FeeSettingsConfig } from "@/lib/types";
 
 export async function getFeeSettingsConfig(): Promise<FeeSettingsConfig> {
   const supabase = getSupabaseAdmin();
@@ -31,5 +31,32 @@ export async function getFeeSettingsConfig(): Promise<FeeSettingsConfig> {
     seragamNominal: toInt(map.get("seragam_nominal"), 0),
     periodMonths: Math.max(1, toInt(map.get("period_months"), 7)),
     jagoAccountInfo: map.get("jago_account_info") ?? "Bank Jago - Belum Diatur",
+  };
+}
+
+export async function getDanusSettingsConfig(): Promise<DanusSettingsConfig> {
+  const supabase = getSupabaseAdmin();
+  const { data } = await supabase
+    .from("app_settings")
+    .select("key, value")
+    .in("key", ["danus_unit_price", "danus_late_fine", "danus_cutoff_time"]);
+
+  const map = new Map<string, string>();
+  for (const row of data ?? []) {
+    map.set(row.key, row.value);
+  }
+
+  const toInt = (val: string | undefined, fallback: number): number => {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : fallback;
+  };
+
+  const rawCutoff = (map.get("danus_cutoff_time") ?? "10:00").trim();
+  const danusCutoffTime = /^\d{2}:\d{2}$/.test(rawCutoff) ? rawCutoff : "10:00";
+
+  return {
+    danusUnitPrice: toInt(map.get("danus_unit_price"), 60000),
+    danusLateFine: toInt(map.get("danus_late_fine"), 30000),
+    danusCutoffTime,
   };
 }

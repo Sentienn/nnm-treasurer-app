@@ -11,6 +11,11 @@ import {
   UserCheck,
   ReceiptText,
   ArrowLeftRight,
+  ShoppingBag,
+  Scale,
+  FileSpreadsheet,
+  BarChart3,
+  ShieldAlert,
   LogOut,
   Wallet,
 } from "lucide-react";
@@ -52,7 +57,42 @@ const NAV_ITEMS: NavItem[] = [
     label: "Setoran",
     shortLabel: "Setoran",
     icon: ArrowLeftRight,
+    roles: ["INTI", "DIVISI", "DANUS"],
+  },
+  {
+    href: "/danus",
+    label: "Danus",
+    shortLabel: "Danus",
+    icon: ShoppingBag,
+    roles: ["INTI", "DANUS"],
+  },
+  {
+    href: "/fines",
+    label: "Denda & Piutang",
+    shortLabel: "Denda",
+    icon: Scale,
     roles: ["INTI", "DIVISI"],
+  },
+  {
+    href: "/expenses",
+    label: "RAB & Transaksi",
+    shortLabel: "RAB",
+    icon: FileSpreadsheet,
+    roles: ["INTI", "DIVISI", "DANUS"],
+  },
+  {
+    href: "/reports",
+    label: "Laporan",
+    shortLabel: "Laporan",
+    icon: BarChart3,
+    roles: ["INTI", "DIVISI", "DANUS"],
+  },
+  {
+    href: "/audit-logs",
+    label: "Jejak Audit",
+    shortLabel: "Audit",
+    icon: ShieldAlert,
+    roles: ["INTI"],
   },
   {
     href: "/accounts",
@@ -108,7 +148,7 @@ export function AppShell({
   return (
     <div className="flex min-h-screen flex-col md:flex-row bg-slate-50">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-slate-200 bg-white">
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-slate-200 bg-white no-print">
         <div className="flex h-16 items-center gap-3 border-b border-slate-200 px-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white">
             <Wallet className="h-5 w-5" />
@@ -119,7 +159,7 @@ export function AppShell({
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-4">
+        <nav className="flex-1 overflow-y-auto space-y-1 px-3 py-4">
           {visibleItems.map((item) => {
             const Icon = item.icon;
             const isActive =
@@ -172,7 +212,7 @@ export function AppShell({
       </aside>
 
       {/* Mobile Top Header */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white/95 backdrop-blur px-4 md:hidden">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white/95 backdrop-blur px-4 md:hidden no-print">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
             <Wallet className="h-4 w-4" />
@@ -207,8 +247,8 @@ export function AppShell({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-20 md:pb-8">
-        <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-7">
+      <main className="flex-1 md:pl-64 pb-20 md:pb-8 print-full-width">
+        <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-7 print-full-width">
           {children}
         </div>
       </main>
@@ -216,7 +256,7 @@ export function AppShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navigasi Utama"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden no-print"
       >
         <div
           className={
