@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import type { AiVerificationStatus, ReceiptAiAnalysis } from "@/lib/types";
+import type { AiVerificationStatus, ReceiptAiAnalysis, ReceiptOcrDraft } from "@/lib/types";
 
 const GEMINI_ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
@@ -228,4 +228,316 @@ export async function analyzeReceiptWithGemini(
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+// ============================================================================
+// FASE 6: AI AUTOFILL NOTA (OCR EKSTRAKSI DRAFT ITEM, TANGGAL & NOMINAL)
+// ============================================================================
+
+const ocrDraftSchema = z.object({
+  item_name: z.string().trim().min(1).max(160).nullable().catch(null),
+  expense_date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .catch(null),
+  amount: z
+    .number()
+    .finite()
+    .positive()
+    .transform((n) => Math.round(n))
+    .nullable()
+    .catch(null),
+  notes: z.string().trim().max(250).nullable().catch(null),
+});
+
+const GEMINI_OCR_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    item_name: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "Ringkasan singkat nama barang/jasa atau toko utama pada nota dalam Bahasa Indonesia (maks 100 karakter), misal 'Konsumsi Rapat - RM Sederhana' atau 'Cetak Banner - Percetakan Jaya'. Null jika tidak terbaca.",
+    },
+    expense_date: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "Tanggal transaksi pada nota dalam format YYYY-MM-DD. Null jika tanggal tidak tertera atau tidak terbaca.",
+    },
+    amount: {
+      type: "NUMBER",
+      nullable: true,
+      description:
+        "Grand Total / Total Bayar akhir dalam Rupiah bilangan bulat (tanpa Rp/titik/koma), misal 125000. Null jika tidak terbaca.",
+    },
+    notes: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "Catatan singkat rincian belanja pada nota (opsional, maks 180 karakter) dalam Bahasa Indonesia.",
+    },
+  },
+  required: ["item_name", "expense_date", "amount", "notes"],
+};
+
+export interface ExtractReceiptDraftResult {
+  success: boolean;
+  draft: ReceiptOcrDraft | null;
+  provider?: "GEMINI" | "OPENAI";
+  message?: string;
+}
+
+const OCR_PROMPT = [
+  "Anda adalah asisten OCR nota belanja organisasi di Indonesia.",
+  "Ekstrak informasi berikut dari foto struk/nota ini secara objektif:",
+  "1) item_name: ringkasan singkat nama keperluan/barang dan/atau nama toko.",
+  "2) expense_date: tanggal transaksi pada nota dalam format YYYY-MM-DD (jika tidak ada/tidak jelas, isi null).",
+  "3) amount: Grand Total / Total Bayar akhir dalam Rupiah bilangan bulat positif tanpa simbol/pemisah ribuan (jika tidak terbaca, isi null).",
+  "4) notes: ringkasan daftar item singkat bila terbaca (opsional, boleh null).",
+  "Kembalikan HANYA JSON valid dengan key: item_name, expense_date, amount, notes.",
+].join(" ");
+
+async function extractWithGemini(
+  apiKey: string,
+  base64Image: string,
+  mimeType: string
+): Promise<ExtractReceiptDraftResult> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: OCR_PROMPT },
+              {
+                inline_data: {
+                  mime_type: mimeType,
+                  data: base64Image,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+          responseSchema: GEMINI_OCR_RESPONSE_SCHEMA,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      return {
+        success: false,
+        draft: null,
+        provider: "GEMINI",
+        message:
+          response.status === 429
+            ? "Kuota Gemini AI sedang penuh. Silakan isi rincian nota secara manual."
+            : `Gemini AI merespons HTTP ${response.status}. Silakan isi manual.`,
+      };
+    }
+
+    const payload = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      return {
+        success: false,
+        draft: null,
+        provider: "GEMINI",
+        message: "Nota tidak dapat dibaca oleh AI. Silakan isi form secara manual.",
+      };
+    }
+
+    const parsedJson = JSON.parse(rawText);
+    const validated = ocrDraftSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      return {
+        success: false,
+        draft: null,
+        provider: "GEMINI",
+        message: "Hasil ekstraksi AI tidak lengkap. Silakan isi form secara manual.",
+      };
+    }
+
+    const draft = validated.data;
+    if (!draft.item_name && !draft.expense_date && !draft.amount) {
+      return {
+        success: false,
+        draft: null,
+        provider: "GEMINI",
+        message: "AI tidak menemukan nama item, tanggal, atau total pada foto. Silakan isi manual.",
+      };
+    }
+
+    return {
+      success: true,
+      draft,
+      provider: "GEMINI",
+      message: "Draf nota berhasil diisi oleh Gemini AI. Silakan periksa & edit jika perlu.",
+    };
+  } catch (err) {
+    const isAbort =
+      err instanceof Error && (err.name === "AbortError" || err.message.includes("aborted"));
+    return {
+      success: false,
+      draft: null,
+      provider: "GEMINI",
+      message: isAbort
+        ? "Pembacaan nota AI timeout (> 15 detik). Silakan isi manual."
+        : "Gagal menghubungi layanan AI. Silakan isi form secara manual.",
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function extractWithOpenAi(
+  apiKey: string,
+  base64Image: string,
+  mimeType: string
+): Promise<ExtractReceiptDraftResult> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: "gpt-4o-mini",
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: OCR_PROMPT },
+              {
+                type: "image_url",
+                image_url: {
+                  url: `data:${mimeType};base64,${base64Image}`,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      return {
+        success: false,
+        draft: null,
+        provider: "OPENAI",
+        message: `Layanan AI merespons HTTP ${response.status}. Silakan isi form secara manual.`,
+      };
+    }
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawText = payload.choices?.[0]?.message?.content;
+    if (!rawText) {
+      return {
+        success: false,
+        draft: null,
+        provider: "OPENAI",
+        message: "Nota tidak dapat dibaca oleh AI. Silakan isi form secara manual.",
+      };
+    }
+
+    const parsedJson = JSON.parse(rawText);
+    const validated = ocrDraftSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      return {
+        success: false,
+        draft: null,
+        provider: "OPENAI",
+        message: "Format hasil OCR AI tidak valid. Silakan isi form secara manual.",
+      };
+    }
+
+    const draft = validated.data;
+    if (!draft.item_name && !draft.expense_date && !draft.amount) {
+      return {
+        success: false,
+        draft: null,
+        provider: "OPENAI",
+        message: "AI tidak menemukan data nota yang terbaca. Silakan isi secara manual.",
+      };
+    }
+
+    return {
+      success: true,
+      draft,
+      provider: "OPENAI",
+      message: "Draf nota berhasil diisi oleh AI. Silakan periksa & edit jika perlu.",
+    };
+  } catch (err) {
+    const isAbort =
+      err instanceof Error && (err.name === "AbortError" || err.message.includes("aborted"));
+    return {
+      success: false,
+      draft: null,
+      provider: "OPENAI",
+      message: isAbort
+        ? "Pembacaan nota AI timeout (> 15 detik). Silakan isi manual."
+        : "Gagal menghubungi layanan AI. Silakan isi form secara manual.",
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Extracts draft item_name, expense_date, and amount from a receipt image.
+ * Supports GEMINI_API_KEY (primary) and OPENAI_API_KEY (fallback) strictly on server.
+ * Never throws: always degrades gracefully to manual input.
+ */
+export async function extractReceiptDraftWithAi(params: {
+  imageBuffer: Buffer;
+  mimeType: string;
+}): Promise<ExtractReceiptDraftResult> {
+  if (!params.imageBuffer || params.imageBuffer.byteLength === 0) {
+    return {
+      success: false,
+      draft: null,
+      message: "File gambar nota kosong. Silakan pilih ulang atau isi manual.",
+    };
+  }
+
+  const base64Image = params.imageBuffer.toString("base64");
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    return extractWithGemini(geminiKey, base64Image, params.mimeType);
+  }
+
+  const openAiKey = process.env.OPENAI_API_KEY?.trim();
+  if (openAiKey) {
+    return extractWithOpenAi(openAiKey, base64Image, params.mimeType);
+  }
+
+  return {
+    success: false,
+    draft: null,
+    message:
+      "AI Autofill belum aktif (API key belum dikonfigurasi di server). Silakan isi form secara manual.",
+  };
 }

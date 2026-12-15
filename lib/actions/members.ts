@@ -510,6 +510,10 @@ export async function processMemberExitAction(
 
   revalidatePath("/members");
   revalidatePath("/cash");
+  revalidatePath("/fines");
+  revalidatePath("/danus");
+  revalidatePath("/danus/plotting");
+  revalidatePath("/reports");
   revalidatePath("/");
   return {
     success: true,

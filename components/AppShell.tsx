@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   LogOut,
   Wallet,
+  HandCoins,
 } from "lucide-react";
 import { logoutAction } from "@/lib/actions/auth";
 import type { SessionUser, UserRole } from "@/lib/types";
@@ -50,6 +51,13 @@ const NAV_ITEMS: NavItem[] = [
     label: "Kas Rutin",
     shortLabel: "Kas",
     icon: ReceiptText,
+    roles: ["INTI", "DIVISI"],
+  },
+  {
+    href: "/external-income",
+    label: "Pemasukan Eksternal",
+    shortLabel: "Eksternal",
+    icon: HandCoins,
     roles: ["INTI", "DIVISI"],
   },
   {

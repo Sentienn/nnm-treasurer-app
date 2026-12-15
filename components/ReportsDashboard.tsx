@@ -52,6 +52,7 @@ export interface MemberDuesReportRow {
   seragam: number;
   exitSettlement: number;
   totalPaid: number;
+  arrears: number;
 }
 
 export interface DanusSessionReportRow {
@@ -177,6 +178,7 @@ export function ReportsDashboard({
         "Seragam (Rp)",
         "Exit Settlement (Rp)",
         "Total Dibayar (Rp)",
+        "Sisa Tunggakan Kas (Rp)",
       ],
       memberDuesRows.map((m) => [
         m.fullName,
@@ -188,6 +190,7 @@ export function ReportsDashboard({
         m.seragam,
         m.exitSettlement,
         m.totalPaid,
+        m.arrears,
       ])
     );
   }
@@ -294,7 +297,7 @@ export function ReportsDashboard({
       rabSummaries.map((r) => {
         const pct =
           r.rab_budget > 0
-            ? Math.round(((r.used_approved + r.used_pending) / r.rab_budget) * 100)
+            ? Math.round((r.used_approved / r.rab_budget) * 1000) / 10
             : 0;
         return [
           r.name,
@@ -513,12 +516,13 @@ export function ReportsDashboard({
                   <th className="px-3 py-2 text-right">Seragam</th>
                   <th className="px-3 py-2 text-right">Exit</th>
                   <th className="px-3 py-2 text-right">Total</th>
+                  <th className="px-3 py-2 text-right">Tunggakan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {memberDuesRows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-3 py-6 text-center text-slate-400">
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-400">
                       Belum ada data anggota.
                     </td>
                   </tr>
@@ -547,6 +551,13 @@ export function ReportsDashboard({
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-bold text-slate-900">
                         {formatRupiah(m.totalPaid)}
+                      </td>
+                      <td
+                        className={`whitespace-nowrap px-3 py-2 text-right font-mono font-semibold ${
+                          m.arrears > 0 ? "text-rose-700" : "text-emerald-700"
+                        }`}
+                      >
+                        {formatRupiah(m.arrears)}
                       </td>
                     </tr>
                   ))
@@ -849,8 +860,14 @@ export function ReportsDashboard({
                   rabSummaries.map((r) => {
                     const pct =
                       r.rab_budget > 0
-                        ? Math.round(((r.used_approved + r.used_pending) / r.rab_budget) * 100)
+                        ? Math.round((r.used_approved / r.rab_budget) * 1000) / 10
                         : 0;
+                    const pctColor =
+                      pct > 90
+                        ? "text-rose-700"
+                        : pct >= 70
+                          ? "text-amber-700"
+                          : "text-emerald-700";
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/70">
                         <td className="px-3 py-2 font-semibold text-slate-900">{r.name}</td>
@@ -866,7 +883,9 @@ export function ReportsDashboard({
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-bold text-emerald-700">
                           {formatRupiah(r.remaining_rab)}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-semibold text-slate-700">
+                        <td
+                          className={`whitespace-nowrap px-3 py-2 text-right font-mono font-semibold ${pctColor}`}
+                        >
                           {pct}%
                         </td>
                       </tr>

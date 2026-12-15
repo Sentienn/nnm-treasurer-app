@@ -15,25 +15,31 @@ export interface ExitPreviewBreakdown {
   seragamRemaining: number;
   unpaidFinesTotal: number;
   mergedFinesCount: number;
+  futurePrepaidCredit: number;
+  creditApplied: number;
   grandTotal: number;
 }
 
 /**
  * Returns the effective expected nominal for a member's fee at a given month,
- * honoring the latest waiver where effective_from_month <= month.
+ * honoring the latest waiver where effective_from_month <= month, and per-division
+ * KAS_DIVISI tariff when provided.
  */
 export function getEffectiveFeeNominal(
   waivers: MemberWaiverRow[],
   memberId: string,
   feeType: WaiverFeeType,
   month: number,
-  settings: FeeSettingsConfig
+  settings: FeeSettingsConfig,
+  divisionKasNominal?: number
 ): number {
   const defaultNominal =
     feeType === "KAS_PLENO"
       ? settings.kasPlenoNominal
       : feeType === "KAS_DIVISI"
-        ? settings.kasDivisiNominal
+        ? divisionKasNominal !== undefined
+          ? divisionKasNominal
+          : settings.kasDivisiNominal
         : settings.seragamNominal;
 
   const matching = waivers
@@ -79,6 +85,7 @@ export function getMemberPaidAmount(
 
 /**
  * Computes the exact Exit Settlement breakdown preview (mirrors `rpc_process_member_exit` in SQL).
+ * Future-period payments are non-refundable and offset Exit Settlement obligations.
  */
 export function calculateExitPreview(params: {
   memberId: string;
@@ -87,14 +94,16 @@ export function calculateExitPreview(params: {
   waivers: MemberWaiverRow[];
   payments: MemberPaymentRow[];
   fines: FineAndSettlementRow[];
+  divisionKasNominal?: number;
 }): ExitPreviewBreakdown {
-  const { memberId, exitMonth, settings, waivers, payments, fines } = params;
+  const { memberId, exitMonth, settings, waivers, payments, fines, divisionKasNominal } = params;
   const periodMonths = Math.max(1, settings.periodMonths);
   const clampedExitMonth = Math.min(Math.max(1, exitMonth), periodMonths);
 
   let kasPlenoArrears = 0;
   let kasDivisiArrears = 0;
   let kasPlenoAccelerated = 0;
+  let futurePrepaidCredit = 0;
 
   for (let month = 1; month <= periodMonths; month += 1) {
     const expectedPleno = getEffectiveFeeNominal(
@@ -109,18 +118,29 @@ export function calculateExitPreview(params: {
 
     if (month <= clampedExitMonth) {
       kasPlenoArrears += diffPleno;
+    } else {
+      kasPlenoAccelerated += diffPleno;
+    }
+    if (paidPleno > expectedPleno) {
+      futurePrepaidCredit += paidPleno - expectedPleno;
+    }
 
+    const paidDivisi = getMemberPaidAmount(payments, memberId, "KAS_DIVISI", month);
+    if (month <= clampedExitMonth) {
       const expectedDivisi = getEffectiveFeeNominal(
         waivers,
         memberId,
         "KAS_DIVISI",
         month,
-        settings
+        settings,
+        divisionKasNominal
       );
-      const paidDivisi = getMemberPaidAmount(payments, memberId, "KAS_DIVISI", month);
       kasDivisiArrears += Math.max(0, expectedDivisi - paidDivisi);
-    } else {
-      kasPlenoAccelerated += diffPleno;
+      if (paidDivisi > expectedDivisi) {
+        futurePrepaidCredit += paidDivisi - expectedDivisi;
+      }
+    } else if (paidDivisi > 0) {
+      futurePrepaidCredit += paidDivisi;
     }
   }
 
@@ -145,12 +165,15 @@ export function calculateExitPreview(params: {
     0
   );
 
-  const grandTotal =
+  const rawTotal =
     kasPlenoArrears +
     kasDivisiArrears +
     kasPlenoAccelerated +
     seragamRemaining +
     unpaidFinesTotal;
+
+  const creditApplied = Math.min(rawTotal, futurePrepaidCredit);
+  const grandTotal = Math.max(0, rawTotal - creditApplied);
 
   return {
     exitMonth: clampedExitMonth,
@@ -161,6 +184,8 @@ export function calculateExitPreview(params: {
     seragamRemaining,
     unpaidFinesTotal,
     mergedFinesCount: openFines.length,
+    futurePrepaidCredit,
+    creditApplied,
     grandTotal,
   };
 }

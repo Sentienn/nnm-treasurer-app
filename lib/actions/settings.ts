@@ -71,17 +71,68 @@ export async function updateSettingsAction(
     };
   }
 
-  const supabase = getSupabaseAdmin();
-  const { data: existingRows, error: fetchError } = await supabase
-    .from("app_settings")
-    .select("key, value");
+  // Parse per-division Kas Divisi nominal (`div_kas_<uuid>`) & Plafon Pagu RAB (`div_rab_<uuid>`)
+  const divRateUpdates: Array<{ id: string; nominal: number }> = [];
+  const divRabUpdates: Array<{ id: string; rabBudget: number }> = [];
+  for (const [key, value] of formData.entries()) {
+    if (key.startsWith("div_kas_")) {
+      const divisionId = key.slice("div_kas_".length);
+      if (!z.string().uuid().safeParse(divisionId).success) continue;
+      const rawStr = String(value ?? "").trim();
+      const check = nonNegativeIntString.safeParse(rawStr);
+      if (!check.success) {
+        return {
+          success: false,
+          error: "Tarif Kas Divisi per divisi harus berupa bilangan bulat Rupiah (>= 0).",
+        };
+      }
+      divRateUpdates.push({ id: divisionId, nominal: Number(rawStr) });
+    } else if (key.startsWith("div_rab_")) {
+      const divisionId = key.slice("div_rab_".length);
+      if (!z.string().uuid().safeParse(divisionId).success) continue;
+      const rawStr = String(value ?? "").trim();
+      const check = nonNegativeIntString.safeParse(rawStr);
+      if (!check.success) {
+        return {
+          success: false,
+          error: "Plafon Pagu RAB per divisi harus berupa bilangan bulat Rupiah (>= 0).",
+        };
+      }
+      divRabUpdates.push({ id: divisionId, rabBudget: Number(rawStr) });
+    }
+  }
 
-  if (fetchError) {
-    return { success: false, error: `Gagal membaca pengaturan saat ini: ${fetchError.message}` };
+  const allDivIds = Array.from(
+    new Set([...divRateUpdates.map((d) => d.id), ...divRabUpdates.map((d) => d.id)])
+  );
+
+  const supabase = getSupabaseAdmin();
+  const [existingSettingsRes, existingDivisionsRes] = await Promise.all([
+    supabase.from("app_settings").select("key, value"),
+    allDivIds.length > 0
+      ? supabase
+          .from("divisions")
+          .select("id, name, kas_divisi_nominal, rab_budget")
+          .in("id", allDivIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  if (existingSettingsRes.error) {
+    return {
+      success: false,
+      error: `Gagal membaca pengaturan saat ini: ${existingSettingsRes.error.message}`,
+    };
+  }
+
+  if (existingDivisionsRes.error) {
+    return {
+      success: false,
+      error: `Gagal membaca tarif divisi saat ini: ${existingDivisionsRes.error.message}`,
+    };
   }
 
   const existingMap = new Map<string, string>(
-    (existingRows ?? []).map((row) => [row.key, row.value])
+    (existingSettingsRes.data ?? []).map((row) => [row.key, row.value])
   );
 
   const oldChanged: Record<string, string | null> = {};
@@ -97,38 +148,157 @@ export async function updateSettingsAction(
     }
   }
 
-  if (Object.keys(newChanged).length === 0) {
+  const existingDivMap = new Map(
+    (existingDivisionsRes.data ?? []).map((d) => [
+      d.id,
+      {
+        name: d.name,
+        nominal: Number(d.kas_divisi_nominal ?? 0),
+        rabBudget: Number(d.rab_budget ?? 0),
+      },
+    ])
+  );
+
+  const changedDivisions: Array<{
+    id: string;
+    name: string;
+    oldNominal: number;
+    newNominal: number;
+  }> = [];
+
+  for (const item of divRateUpdates) {
+    const current = existingDivMap.get(item.id);
+    if (!current) continue;
+    if (current.nominal !== item.nominal) {
+      changedDivisions.push({
+        id: item.id,
+        name: current.name,
+        oldNominal: current.nominal,
+        newNominal: item.nominal,
+      });
+    }
+  }
+
+  const changedRabDivisions: Array<{
+    id: string;
+    name: string;
+    oldRabBudget: number;
+    newRabBudget: number;
+  }> = [];
+
+  for (const item of divRabUpdates) {
+    const current = existingDivMap.get(item.id);
+    if (!current) continue;
+    if (current.rabBudget !== item.rabBudget) {
+      changedRabDivisions.push({
+        id: item.id,
+        name: current.name,
+        oldRabBudget: current.rabBudget,
+        newRabBudget: item.rabBudget,
+      });
+    }
+  }
+
+  if (
+    Object.keys(newChanged).length === 0 &&
+    changedDivisions.length === 0 &&
+    changedRabDivisions.length === 0
+  ) {
     return { success: true, message: "Tidak ada perubahan yang disimpan." };
   }
 
-  const upsertRows = Object.entries(newChanged).map(([key, value]) => ({
-    key,
-    value,
-    updated_at: nowIso,
-    updated_by: auth.session.id,
-  }));
+  if (Object.keys(newChanged).length > 0) {
+    const upsertRows = Object.entries(newChanged).map(([key, value]) => ({
+      key,
+      value,
+      updated_at: nowIso,
+      updated_by: auth.session.id,
+    }));
 
-  const { error: upsertError } = await supabase
-    .from("app_settings")
-    .upsert(upsertRows, { onConflict: "key" });
+    const { error: upsertError } = await supabase
+      .from("app_settings")
+      .upsert(upsertRows, { onConflict: "key" });
 
-  if (upsertError) {
-    return { success: false, error: `Gagal menyimpan pengaturan: ${upsertError.message}` };
+    if (upsertError) {
+      return { success: false, error: `Gagal menyimpan pengaturan: ${upsertError.message}` };
+    }
+
+    await writeAuditLog({
+      actorUserId: auth.session.id,
+      action: "UPDATE_APP_SETTINGS",
+      tableName: "app_settings",
+      recordId: null,
+      oldData: oldChanged,
+      newData: newChanged,
+      reason: `Pembaruan ${Object.keys(newChanged).length} parameter pengaturan sistem`,
+    });
   }
 
-  await writeAuditLog({
-    actorUserId: auth.session.id,
-    action: "UPDATE_APP_SETTINGS",
-    tableName: "app_settings",
-    recordId: null,
-    oldData: oldChanged,
-    newData: newChanged,
-    reason: `Pembaruan ${Object.keys(newChanged).length} parameter pengaturan sistem`,
-  });
+  if (changedDivisions.length > 0) {
+    for (const div of changedDivisions) {
+      const { error: divErr } = await supabase
+        .from("divisions")
+        .update({ kas_divisi_nominal: div.newNominal })
+        .eq("id", div.id);
+
+      if (divErr) {
+        return {
+          success: false,
+          error: `Gagal menyimpan tarif Kas Divisi untuk ${div.name}: ${divErr.message}`,
+        };
+      }
+    }
+
+    await writeAuditLog({
+      actorUserId: auth.session.id,
+      action: "UPDATE_DIVISION_KAS_RATES",
+      tableName: "divisions",
+      recordId: null,
+      oldData: Object.fromEntries(changedDivisions.map((d) => [d.name, d.oldNominal])),
+      newData: Object.fromEntries(changedDivisions.map((d) => [d.name, d.newNominal])),
+      reason: `Pembaruan tarif KAS_DIVISI pada ${changedDivisions.length} divisi`,
+    });
+  }
+
+  if (changedRabDivisions.length > 0) {
+    for (const div of changedRabDivisions) {
+      const { error: rabErr } = await supabase
+        .from("divisions")
+        .update({ rab_budget: div.newRabBudget })
+        .eq("id", div.id);
+
+      if (rabErr) {
+        return {
+          success: false,
+          error: `Gagal menyimpan Plafon Pagu RAB untuk ${div.name}: ${rabErr.message}`,
+        };
+      }
+    }
+
+    await writeAuditLog({
+      actorUserId: auth.session.id,
+      action: "UPDATE_DIVISION_RAB_BUDGETS",
+      tableName: "divisions",
+      recordId: null,
+      oldData: Object.fromEntries(changedRabDivisions.map((d) => [d.name, d.oldRabBudget])),
+      newData: Object.fromEntries(changedRabDivisions.map((d) => [d.name, d.newRabBudget])),
+      reason: `Pembaruan Plafon Pagu RAB pada ${changedRabDivisions.length} divisi`,
+    });
+  }
 
   revalidatePath("/settings");
+  revalidatePath("/cash");
+  revalidatePath("/expenses");
+  revalidatePath("/divisions");
+  revalidatePath("/fines");
+  revalidatePath("/members");
+  revalidatePath("/reports");
+  revalidatePath("/");
+
+  const totalUpdates =
+    Object.keys(newChanged).length + changedDivisions.length + changedRabDivisions.length;
   return {
     success: true,
-    message: `${Object.keys(newChanged).length} parameter pengaturan berhasil diperbarui.`,
+    message: `${totalUpdates} parameter pengaturan berhasil diperbarui.`,
   };
 }

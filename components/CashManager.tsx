@@ -8,20 +8,30 @@ import {
   AlertCircle,
   Search,
   History,
+  Upload,
+  Eye,
+  Info,
   X,
 } from "lucide-react";
-import { recordMemberPaymentAction, voidMemberPaymentAction } from "@/lib/actions/cash";
+import {
+  getMemberPaymentReceiptUrlAction,
+  recordMemberPaymentAction,
+  recordMultiPeriodPaymentAction,
+  voidMemberPaymentAction,
+} from "@/lib/actions/cash";
 import { getEffectiveFeeNominal, getMemberPaidAmount } from "@/lib/fees";
+import { compressReceiptImage } from "@/lib/image-compression";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
 import type {
+  ActionResult,
   CashAccountRow,
   DivisionRow,
   FeeSettingsConfig,
-  FineAndSettlementRow,
   MemberPaymentRow,
   MemberRow,
   MemberWaiverRow,
   PaymentFeeType,
+  PaymentMethod,
   PaymentStatus,
   UserRole,
 } from "@/lib/types";
@@ -32,10 +42,11 @@ interface CashManagerProps {
   divisions: DivisionRow[];
   waivers: MemberWaiverRow[];
   payments: MemberPaymentRow[];
-  fines: FineAndSettlementRow[];
   accounts: CashAccountRow[];
   settings: FeeSettingsConfig;
 }
+
+type CashRoutineFeeType = "KAS_PLENO" | "KAS_DIVISI" | "SERAGAM";
 
 const FEE_TYPE_LABELS: Record<PaymentFeeType, string> = {
   KAS_PLENO: "Kas Pleno",
@@ -64,7 +75,6 @@ export function CashManager({
   divisions,
   waivers,
   payments,
-  fines,
   accounts,
   settings,
 }: CashManagerProps) {
@@ -74,6 +84,15 @@ export function CashManager({
     [settings.periodMonths]
   );
 
+  // Per-division KAS_DIVISI tariff map
+  const divisionKasMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of divisions) {
+      map.set(d.id, Number(d.kas_divisi_nominal ?? settings.kasDivisiNominal));
+    }
+    return map;
+  }, [divisions, settings.kasDivisiNominal]);
+
   // Filters
   const [search, setSearch] = useState("");
   const [divisionFilter, setDivisionFilter] = useState<string>("ALL");
@@ -81,13 +100,30 @@ export function CashManager({
 
   // Record payment form states
   const [selectedMemberId, setSelectedMemberId] = useState<string>(members[0]?.id ?? "");
-  const [feeType, setFeeType] = useState<PaymentFeeType>("KAS_PLENO");
-  const [periodMonth, setPeriodMonth] = useState<number>(1);
+  const [feeType, setFeeType] = useState<CashRoutineFeeType>("KAS_PLENO");
+  const [selectedPeriods, setSelectedPeriods] = useState<number[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("TRANSFER");
+  const [cashAccountId, setCashAccountId] = useState<string>("");
   const [amountInput, setAmountInput] = useState<string>("");
   const [isHistorical, setIsHistorical] = useState<boolean>(false);
-  const [voidTarget, setVoidTarget] = useState<MemberPaymentRow | null>(null);
+  const [historicalStatus, setHistoricalStatus] = useState<"VERIFIED_INTI" | "COLLECTED_DIVISI">(
+    isInti ? "VERIFIED_INTI" : "COLLECTED_DIVISI"
+  );
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofInfo, setProofInfo] = useState<string>("");
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [isSubmittingMulti, setIsSubmittingMulti] = useState(false);
+  const [multiResult, setMultiResult] = useState<ActionResult | null>(null);
 
-  const [recordState, recordAction, isRecording] = useActionState(recordMemberPaymentAction, null);
+  const [voidTarget, setVoidTarget] = useState<MemberPaymentRow | null>(null);
+  const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
+  const [receiptModalUrl, setReceiptModalUrl] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+
+  const [seragamState, seragamAction, isRecordingSeragam] = useActionState(
+    recordMemberPaymentAction,
+    null
+  );
   const [voidState, voidAction, isVoiding] = useActionState(voidMemberPaymentAction, null);
 
   const selectedMember = useMemo(
@@ -95,62 +131,63 @@ export function CashManager({
     [members, selectedMemberId]
   );
 
-  // Determine allowed fee types for selected member (EXITED cannot get routine fees)
-  const allowedFeeTypes = useMemo<PaymentFeeType[]>(() => {
-    if (!selectedMember) return ["KAS_PLENO", "KAS_DIVISI", "SERAGAM"];
-    if (selectedMember.status === "EXITED") {
-      return ["EXIT_SETTLEMENT", "FINE"];
+  const selectedDivisionKas = useMemo(() => {
+    if (!selectedMember) return settings.kasDivisiNominal;
+    return divisionKasMap.get(selectedMember.division_id) ?? settings.kasDivisiNominal;
+  }, [selectedMember, divisionKasMap, settings.kasDivisiNominal]);
+
+  // Period status list for selected member & KAS_PLENO / KAS_DIVISI
+  const periodStatuses = useMemo(() => {
+    if (!selectedMember || (feeType !== "KAS_PLENO" && feeType !== "KAS_DIVISI")) {
+      return [];
     }
-    return ["KAS_PLENO", "KAS_DIVISI", "SERAGAM", "FINE"];
-  }, [selectedMember]);
-
-  const effectiveFeeType: PaymentFeeType = allowedFeeTypes.includes(feeType)
-    ? feeType
-    : allowedFeeTypes[0];
-
-  // Open fines / exit settlements for selected member
-  const openFinesForMember = useMemo(() => {
-    if (!selectedMember) return [];
-    return fines.filter((f) => {
-      if (f.member_id !== selectedMember.id) return false;
-      if (f.status !== "UNPAID" && f.status !== "PARTIAL") return false;
-      if (effectiveFeeType === "EXIT_SETTLEMENT") return f.type === "EXIT_SETTLEMENT";
-      if (effectiveFeeType === "FINE") return f.type !== "EXIT_SETTLEMENT";
-      return false;
+    return months.map((m) => {
+      const expected = getEffectiveFeeNominal(
+        waivers,
+        selectedMember.id,
+        feeType,
+        m,
+        settings,
+        feeType === "KAS_DIVISI" ? selectedDivisionKas : undefined
+      );
+      const paid = getMemberPaidAmount(payments, selectedMember.id, feeType, m);
+      const isPaid = expected === 0 || paid >= expected;
+      const dueAmount = isPaid ? 0 : Math.max(0, expected - paid);
+      return {
+        month: m,
+        expected,
+        paid,
+        isPaid,
+        dueAmount,
+      };
     });
-  }, [fines, selectedMember, effectiveFeeType]);
+  }, [selectedMember, feeType, months, waivers, payments, settings, selectedDivisionKas]);
 
-  // Suggested remaining amount for the current selection
-  const suggestedAmount = useMemo(() => {
+  const unpaidPeriods = useMemo(
+    () => periodStatuses.filter((p) => !p.isPaid && p.dueAmount > 0),
+    [periodStatuses]
+  );
+
+  // Only keep checked periods that are still UNPAID
+  const validSelectedPeriods = useMemo(() => {
+    const unpaidSet = new Set(unpaidPeriods.map((p) => p.month));
+    return selectedPeriods.filter((m) => unpaidSet.has(m)).sort((a, b) => a - b);
+  }, [selectedPeriods, unpaidPeriods]);
+
+  const lockedMultiTotal = useMemo(() => {
+    const selectedSet = new Set(validSelectedPeriods);
+    return unpaidPeriods
+      .filter((p) => selectedSet.has(p.month))
+      .reduce((sum, p) => sum + p.dueAmount, 0);
+  }, [unpaidPeriods, validSelectedPeriods]);
+
+  // Suggested remaining amount for SERAGAM
+  const suggestedSeragamAmount = useMemo(() => {
     if (!selectedMember) return 0;
-    if (effectiveFeeType === "KAS_PLENO" || effectiveFeeType === "KAS_DIVISI") {
-      const expected = getEffectiveFeeNominal(
-        waivers,
-        selectedMember.id,
-        effectiveFeeType,
-        periodMonth,
-        settings
-      );
-      const paid = getMemberPaidAmount(payments, selectedMember.id, effectiveFeeType, periodMonth);
-      return Math.max(0, expected - paid);
-    }
-    if (effectiveFeeType === "SERAGAM") {
-      const expected = getEffectiveFeeNominal(
-        waivers,
-        selectedMember.id,
-        "SERAGAM",
-        1,
-        settings
-      );
-      const paid = getMemberPaidAmount(payments, selectedMember.id, "SERAGAM");
-      return Math.max(0, expected - paid);
-    }
-    if (openFinesForMember.length > 0) {
-      const target = openFinesForMember[0];
-      return Math.max(0, target.adjusted_amount - target.paid_amount);
-    }
-    return 0;
-  }, [selectedMember, effectiveFeeType, periodMonth, waivers, payments, settings, openFinesForMember]);
+    const expected = getEffectiveFeeNominal(waivers, selectedMember.id, "SERAGAM", 1, settings);
+    const paid = getMemberPaidAmount(payments, selectedMember.id, "SERAGAM");
+    return Math.max(0, expected - paid);
+  }, [selectedMember, waivers, payments, settings]);
 
   // Eligible cash accounts for the selected member
   const eligibleAccounts = useMemo(() => {
@@ -167,6 +204,10 @@ export function CashManager({
     });
   }, [accounts, selectedMember, isInti]);
 
+  const effectiveCashAccountId = eligibleAccounts.some((a) => a.id === cashAccountId)
+    ? cashAccountId
+    : eligibleAccounts[0]?.id ?? "";
+
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return members.filter((m) => {
@@ -181,16 +222,6 @@ export function CashManager({
       return true;
     });
   }, [members, divisionFilter, search]);
-
-  const exitSettlementMap = useMemo(() => {
-    const map = new Map<string, FineAndSettlementRow>();
-    for (const f of fines) {
-      if (f.type === "EXIT_SETTLEMENT" && !map.has(f.member_id)) {
-        map.set(f.member_id, f);
-      }
-    }
-    return map;
-  }, [fines]);
 
   const filteredPayments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -207,10 +238,137 @@ export function CashManager({
     });
   }, [payments, divisionFilter, search]);
 
+  function togglePeriod(month: number) {
+    setSelectedPeriods((prev) =>
+      prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month]
+    );
+  }
+
+  function handleSelectAllUnpaid() {
+    if (validSelectedPeriods.length === unpaidPeriods.length) {
+      setSelectedPeriods([]);
+    } else {
+      setSelectedPeriods(unpaidPeriods.map((p) => p.month));
+    }
+  }
+
+  async function handleProofChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    setMultiResult(null);
+    if (!file) {
+      setProofFile(null);
+      setProofInfo("");
+      return;
+    }
+
+    setIsCompressing(true);
+    try {
+      const compressed = await compressReceiptImage(file);
+      if (compressed.size > 200 * 1024) {
+        throw new Error("Ukuran foto bukti setelah kompresi masih di atas 200 KB.");
+      }
+      setProofFile(compressed);
+      setProofInfo(
+        `${compressed.name} (${Math.ceil(compressed.size / 1024)} KB — terkompresi siap unggah)`
+      );
+    } catch (err) {
+      setProofFile(null);
+      setProofInfo("");
+      setMultiResult({
+        success: false,
+        error: err instanceof Error ? err.message : "Gagal mengompres foto bukti.",
+      });
+    } finally {
+      setIsCompressing(false);
+    }
+  }
+
+  async function handleMultiPeriodSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setMultiResult(null);
+
+    if (!selectedMember) {
+      setMultiResult({ success: false, error: "Pilih anggota terlebih dahulu." });
+      return;
+    }
+
+    if (validSelectedPeriods.length === 0) {
+      setMultiResult({
+        success: false,
+        error: "Centang minimal 1 periode UNPAID untuk dilunasi.",
+      });
+      return;
+    }
+
+    if (!isHistorical && !effectiveCashAccountId) {
+      setMultiResult({
+        success: false,
+        error: "Pilih akun kas tujuan terlebih dahulu.",
+      });
+      return;
+    }
+
+    if (!isHistorical && paymentMethod !== "CASH" && !proofFile) {
+      setMultiResult({
+        success: false,
+        error: "Unggah 1 foto bukti transfer/QRIS (< 200 KB) terlebih dahulu.",
+      });
+      return;
+    }
+
+    setIsSubmittingMulti(true);
+    try {
+      const fd = new FormData();
+      fd.set("memberId", selectedMember.id);
+      fd.set("feeType", feeType);
+      for (const m of validSelectedPeriods) {
+        fd.append("periodMonths", String(m));
+      }
+      fd.set("paymentMethod", paymentMethod);
+      if (effectiveCashAccountId) {
+        fd.set("cashAccountId", effectiveCashAccountId);
+      }
+      if (isHistorical) {
+        fd.set("isHistorical", "true");
+        fd.set("historicalStatus", historicalStatus);
+      }
+      if (proofFile) {
+        fd.set("proofFile", proofFile);
+      }
+
+      const res = await recordMultiPeriodPaymentAction(fd);
+      setMultiResult(res);
+      if (res.success) {
+        setSelectedPeriods([]);
+        setProofFile(null);
+        setProofInfo("");
+      }
+    } finally {
+      setIsSubmittingMulti(false);
+    }
+  }
+
+  async function handleViewPaymentReceipt(paymentId: string) {
+    setReceiptError(null);
+    setLoadingReceiptId(paymentId);
+    try {
+      const res = await getMemberPaymentReceiptUrlAction(paymentId);
+      if (!res.success || !res.data?.signedUrl) {
+        setReceiptError(res.error ?? "Gagal memuat bukti transfer.");
+        return;
+      }
+      setReceiptModalUrl(res.data.signedUrl);
+    } finally {
+      setLoadingReceiptId(null);
+    }
+  }
+
+  const isMultiPeriodFee = feeType === "KAS_PLENO" || feeType === "KAS_DIVISI";
+
   return (
     <div className="space-y-6">
       {/* Feedback Banners */}
-      {[recordState, voidState].map((st, idx) =>
+      {[multiResult, seragamState, voidState].map((st, idx) =>
         st ? (
           <div
             key={idx}
@@ -230,227 +388,459 @@ export function CashManager({
         ) : null
       )}
 
-      {/* Record Member Payment Form */}
-      <form
-        action={recordAction}
-        className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <PlusCircle className="h-5 w-5 text-indigo-600" />
-            <h2 className="text-base font-bold text-slate-900">Catat Pembayaran Anggota</h2>
-          </div>
-          {selectedMember && (
-            <span className="text-xs text-slate-500">
-              Sisa tagihan terpilih:{" "}
-              <button
-                type="button"
-                onClick={() => setAmountInput(suggestedAmount > 0 ? String(suggestedAmount) : "")}
-                className="font-mono font-bold text-indigo-700 underline hover:text-indigo-900"
-              >
-                {formatRupiah(suggestedAmount)}
-              </button>
-            </span>
-          )}
+      {receiptError && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-900">
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-rose-600" />
+          <span>{receiptError}</span>
         </div>
+      )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Anggota *</label>
-            <select
-              name="memberId"
-              required
-              value={selectedMemberId}
-              onChange={(e) => {
-                setSelectedMemberId(e.target.value);
-                setAmountInput("");
-              }}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-            >
-              {members.length === 0 && <option value="">Belum ada anggota</option>}
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.full_name} ({m.nim}) — {m.division?.name ?? "-"}
-                  {m.status === "EXITED" ? " [EXITED]" : ""}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* Record Member Payment Form */}
+      {isMultiPeriodFee ? (
+        <form
+          onSubmit={handleMultiPeriodSubmit}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PlusCircle className="h-5 w-5 text-indigo-600" />
+              <h2 className="text-base font-bold text-slate-900">
+                Pelunasan Kas Multi-Periode (Tanpa Cicilan Parsial)
+              </h2>
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Jenis Iuran / Tagihan *
-            </label>
-            <select
-              name="feeType"
-              required
-              value={effectiveFeeType}
-              onChange={(e) => {
-                setFeeType(e.target.value as PaymentFeeType);
-                setAmountInput("");
-              }}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-            >
-              {allowedFeeTypes.map((ft) => (
-                <option key={ft} value={ft}>
-                  {FEE_TYPE_LABELS[ft]}
-                </option>
-              ))}
-            </select>
-            {selectedMember?.status === "EXITED" && (
-              <p className="mt-1 text-[11px] text-amber-700">
-                Anggota EXITED: hanya pelunasan EXIT_SETTLEMENT / Denda yang diizinkan.
+            <div className="rounded-xl bg-slate-900 px-3.5 py-2 text-right text-white">
+              <p className="text-[10px] uppercase tracking-wider text-slate-300">
+                Total Terkunci ({validSelectedPeriods.length} periode)
               </p>
-            )}
+              <p className="font-mono text-base font-bold">{formatRupiah(lockedMultiTotal)}</p>
+            </div>
           </div>
 
-          {(effectiveFeeType === "KAS_PLENO" || effectiveFeeType === "KAS_DIVISI") && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Bulan Periode *
+                Anggota Aktif *
               </label>
               <select
-                name="periodMonth"
                 required
-                value={periodMonth}
+                value={selectedMemberId}
                 onChange={(e) => {
-                  setPeriodMonth(Number(e.target.value));
-                  setAmountInput("");
+                  setSelectedMemberId(e.target.value);
+                  setSelectedPeriods([]);
+                  setMultiResult(null);
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
               >
-                {months.map((m) => (
-                  <option key={m} value={m}>
-                    Bulan {m}
+                {members.length === 0 && <option value="">Belum ada anggota aktif</option>}
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name} ({m.nim}) — {m.division?.name ?? "-"}
                   </option>
                 ))}
               </select>
             </div>
-          )}
 
-          {(effectiveFeeType === "EXIT_SETTLEMENT" || effectiveFeeType === "FINE") && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Tagihan Terbuka
+                Jenis Kas *
               </label>
               <select
-                name="fineId"
-                defaultValue={openFinesForMember[0]?.id ?? ""}
+                required
+                value={feeType}
+                onChange={(e) => {
+                  setFeeType(e.target.value as CashRoutineFeeType);
+                  setSelectedPeriods([]);
+                  setMultiResult(null);
+                }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
               >
-                {openFinesForMember.length === 0 ? (
-                  <option value="">Tidak ada tagihan UNPAID/PARTIAL</option>
-                ) : (
-                  openFinesForMember.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.type} — Sisa {formatRupiah(Math.max(0, f.adjusted_amount - f.paid_amount))}
-                    </option>
-                  ))
-                )}
+                <option value="KAS_PLENO">Kas Pleno ({formatRupiah(settings.kasPlenoNominal)}/bln)</option>
+                <option value="KAS_DIVISI">
+                  Kas Divisi ({selectedMember?.division?.name ?? "-"}:{" "}
+                  {formatRupiah(selectedDivisionKas)}/bln)
+                </option>
+                <option value="SERAGAM">Seragam</option>
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Metode Bayar *
+              </label>
+              <select
+                required
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                <option value="TRANSFER">Transfer (TRANSFER)</option>
+                <option value="QRIS">QRIS</option>
+                <option value="CASH">Tunai (CASH)</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Akun Kas Tujuan {!isHistorical ? "*" : "(Opsional untuk Historis)"}
+              </label>
+              <select
+                required={!isHistorical}
+                value={effectiveCashAccountId}
+                onChange={(e) => setCashAccountId(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                {isHistorical && <option value="">— Tanpa Akun (Historis) —</option>}
+                {eligibleAccounts.length === 0 && !isHistorical && (
+                  <option value="">Belum ada akun kas aktif untuk divisi ini</option>
+                )}
+                {eligibleAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    [{acc.wallet_group === "INTI_WALLET" ? "INTI" : "DIVISI"}] {acc.name} (
+                    {formatRupiah(acc.current_balance)})
+                  </option>
+                ))}
+              </select>
+              {!isHistorical && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {isInti
+                    ? "Memilih INTI_WALLET langsung mencatat status VERIFIED_INTI; memilih DIVISI_WALLET masuk antrean /settlements."
+                    : "Pembayaran akan disimpan sebagai N baris COLLECTED_DIVISI (1 baris per bulan) dan masuk antrean setoran /settlements."}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Period Multi-Select Checkboxes */}
+          {selectedMember && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">
+                    Pilih Periode {FEE_TYPE_LABELS[feeType]} ({settings.periodMonths} Bulan)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Centang satu atau beberapa bulan <strong>UNPAID</strong>. Nominal otomatis
+                    terkunci penuh tanpa cicilan parsial.
+                  </p>
+                </div>
+
+                {unpaidPeriods.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSelectAllUnpaid}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition"
+                  >
+                    {validSelectedPeriods.length === unpaidPeriods.length
+                      ? "Batalkan Semua"
+                      : `Pilih Semua Sisa (${unpaidPeriods.length} bln)`}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                {periodStatuses.map((p) => {
+                  const checked = validSelectedPeriods.includes(p.month);
+                  return (
+                    <label
+                      key={p.month}
+                      className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition ${
+                        p.isPaid
+                          ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 cursor-not-allowed opacity-85"
+                          : checked
+                            ? "border-indigo-500 bg-indigo-50 text-indigo-950 ring-1 ring-indigo-500 cursor-pointer"
+                            : "border-slate-200 bg-white text-slate-800 hover:border-slate-300 cursor-pointer"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold">Bln {p.month}</span>
+                        {p.isPaid ? (
+                          <span className="rounded bg-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                            PAID
+                          </span>
+                        ) : (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePeriod(p.month)}
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                        )}
+                      </div>
+                      <div className="mt-1.5">
+                        <p className="font-mono text-[11px] font-semibold">
+                          {p.isPaid ? (p.expected === 0 ? "Rp 0" : formatRupiah(p.paid)) : formatRupiah(p.dueAmount)}
+                        </p>
+                        {!p.isPaid && (
+                          <span className="text-[10px] font-semibold text-rose-600">UNPAID</span>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {unpaidPeriods.length === 0 && (
+                <p className="text-xs font-medium text-emerald-700">
+                  Seluruh periode {FEE_TYPE_LABELS[feeType]} untuk {selectedMember.full_name} sudah
+                  berstatus PAID.
+                </p>
+              )}
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Nominal (Rp) *
-            </label>
-            <input
-              name="amount"
-              type="number"
-              min={1}
-              step={1}
-              required
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              placeholder={suggestedAmount > 0 ? String(suggestedAmount) : "Contoh: 20000"}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900"
-            />
+          {/* Proof Image Upload (1x upload for all N period rows) */}
+          {!isHistorical && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Foto Bukti Transfer / QRIS — Diunggah 1x untuk seluruh periode terpilih (&lt; 200 KB){" "}
+                {paymentMethod !== "CASH" ? "*" : "(Opsional untuk Tunai)"}
+              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                  <Upload className="h-4 w-4" />
+                  {isCompressing ? "Mengompres..." : "Pilih Gambar Bukti"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleProofChange}
+                    className="hidden"
+                  />
+                </label>
+                {proofInfo && (
+                  <span className="text-xs text-emerald-700 font-medium">{proofInfo}</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Non-refundable Notice */}
+          <div className="flex items-start gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-900">
+            <Info className="h-4 w-4 mt-0.5 shrink-0 text-indigo-600" />
+            <span>
+              <strong>Aturan Non-Refundable:</strong> Pembayaran kas periode masa depan bersifat{" "}
+              <em>non-refundable</em> apabila anggota keluar di tengah kepanitiaan. Kelebihan bayar
+              periode masa depan otomatis diperhitungkan untuk memotong kewajiban{" "}
+              <strong>Exit Settlement</strong> tanpa penarikan tunai dari akun kas.
+            </span>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Metode Bayar *
+          {/* Historical Toggle */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-slate-50 border border-slate-200 p-3">
+            <label className="inline-flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isHistorical}
+                onChange={(e) => setIsHistorical(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900"
+              />
+              <span>
+                <strong className="text-slate-900">Data Historis (Migrasi Awal)</strong> — Catat
+                riwayat lunas sebelum sistem dipakai tanpa mengubah saldo akun kas saat ini.
+              </span>
             </label>
-            <select
-              name="paymentMethod"
-              required
-              defaultValue="CASH"
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-            >
-              <option value="CASH">Tunai (CASH)</option>
-              <option value="TRANSFER">Transfer (TRANSFER)</option>
-            </select>
-          </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Akun Kas Tujuan {!isHistorical ? "*" : "(Opsional untuk Historis)"}
-            </label>
-            <select
-              name="cashAccountId"
-              required={!isHistorical}
-              defaultValue={eligibleAccounts[0]?.id ?? ""}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-            >
-              {isHistorical && <option value="">— Tanpa Akun (Historis) —</option>}
-              {eligibleAccounts.length === 0 && !isHistorical && (
-                <option value="">Belum ada akun kas aktif untuk divisi ini</option>
-              )}
-              {eligibleAccounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  [{acc.wallet_group === "INTI_WALLET" ? "INTI" : "DIVISI"}] {acc.name} (
-                  {formatRupiah(acc.current_balance)})
-                </option>
-              ))}
-            </select>
-            {isInti && !isHistorical && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Memilih akun INTI_WALLET langsung mencatat status VERIFIED_INTI &amp; menambah saldo
-                Inti.
-              </p>
+            {isHistorical && isInti && (
+              <select
+                value={historicalStatus}
+                onChange={(e) =>
+                  setHistoricalStatus(e.target.value as "VERIFIED_INTI" | "COLLECTED_DIVISI")
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+              >
+                <option value="VERIFIED_INTI">Status: VERIFIED_INTI</option>
+                <option value="COLLECTED_DIVISI">Status: COLLECTED_DIVISI</option>
+              </select>
             )}
           </div>
-        </div>
 
-        {/* Historical Toggle */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-slate-50 border border-slate-200 p-3">
-          <label className="inline-flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              name="isHistorical"
-              checked={isHistorical}
-              onChange={(e) => setIsHistorical(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900"
-            />
-            <span>
-              <strong className="text-slate-900">Data Historis (Migrasi Awal)</strong> — Catat
-              riwayat lunas sebelum sistem dipakai tanpa mengubah saldo akun kas saat ini.
-            </span>
-          </label>
-
-          {isHistorical && isInti && (
-            <select
-              name="historicalStatus"
-              defaultValue="VERIFIED_INTI"
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={
+                isSubmittingMulti ||
+                isCompressing ||
+                members.length === 0 ||
+                validSelectedPeriods.length === 0 ||
+                lockedMultiTotal <= 0
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition"
             >
-              <option value="VERIFIED_INTI">Status: VERIFIED_INTI</option>
-              <option value="COLLECTED_DIVISI">Status: COLLECTED_DIVISI</option>
-            </select>
-          )}
-        </div>
+              {isSubmittingMulti
+                ? "Menyimpan..."
+                : `Simpan Pelunasan (${validSelectedPeriods.length} Periode · ${formatRupiah(
+                    lockedMultiTotal
+                  )})`}
+            </button>
+          </div>
+        </form>
+      ) : (
+        /* SERAGAM Form */
+        <form
+          action={seragamAction}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PlusCircle className="h-5 w-5 text-indigo-600" />
+              <h2 className="text-base font-bold text-slate-900">Catat Pembayaran Seragam</h2>
+            </div>
+            {selectedMember && (
+              <span className="text-xs text-slate-500">
+                Sisa tagihan seragam:{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAmountInput(
+                      suggestedSeragamAmount > 0 ? String(suggestedSeragamAmount) : ""
+                    )
+                  }
+                  className="font-mono font-bold text-indigo-700 underline hover:text-indigo-900"
+                >
+                  {formatRupiah(suggestedSeragamAmount)}
+                </button>
+              </span>
+            )}
+          </div>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={isRecording || members.length === 0}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition"
-          >
-            {isRecording ? "Menyimpan..." : "Simpan Pembayaran"}
-          </button>
-        </div>
-      </form>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Anggota Aktif *
+              </label>
+              <select
+                name="memberId"
+                required
+                value={selectedMemberId}
+                onChange={(e) => {
+                  setSelectedMemberId(e.target.value);
+                  setAmountInput("");
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                {members.length === 0 && <option value="">Belum ada anggota aktif</option>}
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name} ({m.nim}) — {m.division?.name ?? "-"}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Jenis Iuran *
+              </label>
+              <select
+                name="feeType"
+                required
+                value={feeType}
+                onChange={(e) => {
+                  setFeeType(e.target.value as CashRoutineFeeType);
+                  setAmountInput("");
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                <option value="KAS_PLENO">Kas Pleno</option>
+                <option value="KAS_DIVISI">Kas Divisi</option>
+                <option value="SERAGAM">Seragam</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Nominal (Rp) *
+              </label>
+              <input
+                name="amount"
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+                placeholder={
+                  suggestedSeragamAmount > 0 ? String(suggestedSeragamAmount) : "Contoh: 120000"
+                }
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Metode Bayar *
+              </label>
+              <select
+                name="paymentMethod"
+                required
+                defaultValue="CASH"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                <option value="CASH">Tunai (CASH)</option>
+                <option value="TRANSFER">Transfer (TRANSFER)</option>
+                <option value="QRIS">QRIS</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Akun Kas Tujuan {!isHistorical ? "*" : "(Opsional untuk Historis)"}
+              </label>
+              <select
+                name="cashAccountId"
+                required={!isHistorical}
+                defaultValue={eligibleAccounts[0]?.id ?? ""}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                {isHistorical && <option value="">— Tanpa Akun (Historis) —</option>}
+                {eligibleAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    [{acc.wallet_group === "INTI_WALLET" ? "INTI" : "DIVISI"}] {acc.name} (
+                    {formatRupiah(acc.current_balance)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-slate-50 border border-slate-200 p-3">
+            <label className="inline-flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                name="isHistorical"
+                checked={isHistorical}
+                onChange={(e) => setIsHistorical(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900"
+              />
+              <span>
+                <strong className="text-slate-900">Data Historis (Migrasi Awal)</strong> — Catat
+                tanpa mengubah saldo akun kas saat ini.
+              </span>
+            </label>
+
+            {isHistorical && isInti && (
+              <select
+                name="historicalStatus"
+                defaultValue="VERIFIED_INTI"
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+              >
+                <option value="VERIFIED_INTI">Status: VERIFIED_INTI</option>
+                <option value="COLLECTED_DIVISI">Status: COLLECTED_DIVISI</option>
+              </select>
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={isRecordingSeragam || members.length === 0}
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition"
+            >
+              {isRecordingSeragam ? "Menyimpan..." : "Simpan Pembayaran Seragam"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Filter & View Tabs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -506,7 +896,7 @@ export function CashManager({
         </div>
       </div>
 
-      {/* Matrix Table (Kas Pleno / Kas Divisi + Seragam + Exit Settlement) */}
+      {/* Matrix Table (Active Members Only) */}
       {matrixTab !== "HISTORY" ? (
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
@@ -514,7 +904,7 @@ export function CashManager({
               <thead className="bg-slate-50">
                 <tr>
                   <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-left font-bold text-slate-700 min-w-[170px]">
-                    Anggota
+                    Anggota Aktif
                   </th>
                   {months.map((m) => (
                     <th key={m} className="px-2.5 py-3 text-center font-bold text-slate-700">
@@ -522,21 +912,22 @@ export function CashManager({
                     </th>
                   ))}
                   <th className="px-3 py-3 text-center font-bold text-slate-700">Seragam</th>
-                  <th className="px-3 py-3 text-center font-bold text-slate-700">Exit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredMembers.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={months.length + 3}
+                      colSpan={months.length + 2}
                       className="px-4 py-8 text-center text-slate-500"
                     >
-                      Tidak ada anggota yang sesuai filter.
+                      Tidak ada anggota aktif yang sesuai filter.
                     </td>
                   </tr>
                 ) : (
                   filteredMembers.map((member) => {
+                    const memberDivKas =
+                      divisionKasMap.get(member.division_id) ?? settings.kasDivisiNominal;
                     const expectedSeragam = getEffectiveFeeNominal(
                       waivers,
                       member.id,
@@ -546,7 +937,6 @@ export function CashManager({
                     );
                     const paidSeragam = getMemberPaidAmount(payments, member.id, "SERAGAM");
                     const seragamDone = paidSeragam >= expectedSeragam && expectedSeragam > 0;
-                    const exitRow = exitSettlementMap.get(member.id);
 
                     return (
                       <tr key={member.id} className="hover:bg-slate-50/70">
@@ -556,11 +946,6 @@ export function CashManager({
                           </p>
                           <p className="text-[11px] text-slate-500">
                             {member.division?.name ?? "-"}
-                            {member.status === "EXITED" && (
-                              <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-semibold text-amber-800">
-                                EXITED
-                              </span>
-                            )}
                           </p>
                         </td>
 
@@ -570,7 +955,8 @@ export function CashManager({
                             member.id,
                             matrixTab,
                             m,
-                            settings
+                            settings,
+                            matrixTab === "KAS_DIVISI" ? memberDivKas : undefined
                           );
                           const paid = getMemberPaidAmount(payments, member.id, matrixTab, m);
                           const isPaid = paid >= expected && expected > 0;
@@ -579,18 +965,16 @@ export function CashManager({
 
                           return (
                             <td key={m} className="px-2 py-2.5 text-center">
-                              {member.status === "EXITED" && paid === 0 ? (
-                                <span className="text-[10px] text-slate-400">—</span>
-                              ) : isFree ? (
+                              {isFree ? (
                                 <span className="inline-block rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                                   Rp 0
                                 </span>
                               ) : isPaid ? (
                                 <span
-                                  title={`Terbayar ${formatRupiah(paid)} / ${formatRupiah(expected)}`}
+                                  title={`PAID: ${formatRupiah(paid)} / ${formatRupiah(expected)}`}
                                   className="inline-block rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
                                 >
-                                  Lunas
+                                  PAID
                                 </span>
                               ) : isPartial ? (
                                 <span
@@ -601,10 +985,10 @@ export function CashManager({
                                 </span>
                               ) : (
                                 <span
-                                  title={`Belum bayar (${formatRupiah(expected)})`}
+                                  title={`UNPAID (${formatRupiah(expected)})`}
                                   className="inline-block rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700"
                                 >
-                                  Belum
+                                  UNPAID
                                 </span>
                               )}
                             </td>
@@ -626,29 +1010,6 @@ export function CashManager({
                             <span className="inline-block rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] text-rose-700">
                               Belum
                             </span>
-                          )}
-                        </td>
-
-                        <td className="px-2.5 py-2.5 text-center">
-                          {exitRow ? (
-                            <span
-                              title={exitRow.notes ?? undefined}
-                              className={`inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-                                exitRow.status === "PAID" || exitRow.status === "WRITTEN_OFF"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-amber-100 text-amber-900 font-mono"
-                              }`}
-                            >
-                              {exitRow.status === "PAID"
-                                ? "Lunas"
-                                : exitRow.status === "WRITTEN_OFF"
-                                  ? "Write-off"
-                                  : `Sisa ${formatRupiah(
-                                      Math.max(0, exitRow.adjusted_amount - exitRow.paid_amount)
-                                    )}`}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">—</span>
                           )}
                         </td>
                       </tr>
@@ -706,7 +1067,7 @@ export function CashManager({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-3">
+                <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
                   <span
                     className={`font-mono text-sm font-bold ${
                       p.status === "VOIDED" ? "text-slate-400 line-through" : "text-slate-900"
@@ -714,6 +1075,18 @@ export function CashManager({
                   >
                     {formatRupiah(p.amount)}
                   </span>
+
+                  {p.proof_image_path && (
+                    <button
+                      type="button"
+                      disabled={loadingReceiptId === p.id}
+                      onClick={() => handleViewPaymentReceipt(p.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      {loadingReceiptId === p.id ? "..." : "Bukti"}
+                    </button>
+                  )}
 
                   {isInti && p.status !== "VOIDED" && (
                     <button
@@ -735,6 +1108,48 @@ export function CashManager({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* Modal: Signed URL Receipt Viewer */}
+      {receiptModalUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Bukti Pembayaran Kas (Signed URL)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Akses privat sementara langsung dari bucket receipts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptModalUrl(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100 flex items-center justify-center max-h-[70vh]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={receiptModalUrl}
+                alt="Bukti pembayaran kas"
+                className="max-h-[68vh] w-auto object-contain"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setReceiptModalUrl(null)}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

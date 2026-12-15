@@ -22,6 +22,11 @@ import {
   rejectSettlementBatchAction,
   rescanSettlementAiAction,
 } from "@/lib/actions/settlements";
+import {
+  approveExternalIncomeAction,
+  getExternalIncomeReceiptUrlAction,
+  rejectExternalIncomeAction,
+} from "@/lib/actions/external-income";
 import { compressReceiptImage } from "@/lib/image-compression";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
 import type {
@@ -29,6 +34,7 @@ import type {
   AiVerificationStatus,
   CashAccountRow,
   DivisionRow,
+  ExternalIncomeRow,
   MemberPaymentRow,
   ReceiptAiCheckPayload,
   SettlementBatchRow,
@@ -43,6 +49,7 @@ interface SettlementsManagerProps {
   jagoAccountInfo: string;
   collectedPayments: MemberPaymentRow[];
   batches: SettlementBatchRow[];
+  externalIncomes?: ExternalIncomeRow[];
   divisiAccounts: CashAccountRow[];
   danusAccounts: CashAccountRow[];
   intiAccounts: CashAccountRow[];
@@ -93,6 +100,7 @@ export function SettlementsManager({
   jagoAccountInfo,
   collectedPayments,
   batches,
+  externalIncomes = [],
   divisiAccounts,
   danusAccounts,
   intiAccounts,
@@ -121,9 +129,11 @@ export function SettlementsManager({
   const [submitResult, setSubmitResult] = useState<ActionResult | null>(null);
 
   // INTI review states
-  const [batchTab, setBatchTab] = useState<"PENDING" | "HISTORY" | "EMERGENCY">("PENDING");
+  const [batchTab, setBatchTab] = useState<"PENDING" | "EXTERNAL" | "HISTORY" | "EMERGENCY">("PENDING");
   const [approveTarget, setApproveTarget] = useState<SettlementBatchRow | null>(null);
   const [rejectTarget, setRejectTarget] = useState<SettlementBatchRow | null>(null);
+  const [approveExtTarget, setApproveExtTarget] = useState<ExternalIncomeRow | null>(null);
+  const [rejectExtTarget, setRejectExtTarget] = useState<ExternalIncomeRow | null>(null);
   const [receiptModal, setReceiptModal] = useState<{
     batchId: string;
     url: string;
@@ -142,6 +152,19 @@ export function SettlementsManager({
   const [rejectState, rejectAction, isRejecting] = useActionState(
     rejectSettlementBatchAction,
     null
+  );
+  const [approveExtState, approveExtAction, isApprovingExt] = useActionState(
+    approveExternalIncomeAction,
+    null
+  );
+  const [rejectExtState, rejectExtAction, isRejectingExt] = useActionState(
+    rejectExternalIncomeAction,
+    null
+  );
+
+  const pendingExternalIncomes = useMemo(
+    () => externalIncomes.filter((i) => i.status === "PENDING"),
+    [externalIncomes]
   );
 
   // Scoped payments for submission
@@ -370,6 +393,21 @@ export function SettlementsManager({
         return;
       }
       setReceiptModal({ batchId, url: res.data.signedUrl });
+    } finally {
+      setLoadingReceiptId(null);
+    }
+  }
+
+  async function handleViewExternalReceipt(incomeId: string) {
+    setReceiptError(null);
+    setLoadingReceiptId(incomeId);
+    try {
+      const res = await getExternalIncomeReceiptUrlAction(incomeId);
+      if (!res.success || !res.data?.signedUrl) {
+        setReceiptError(res.error ?? "Gagal memuat foto bukti pemasukan eksternal.");
+        return;
+      }
+      setReceiptModal({ batchId: incomeId, url: res.data.signedUrl });
     } finally {
       setLoadingReceiptId(null);
     }
@@ -807,10 +845,110 @@ export function SettlementsManager({
     );
   };
 
+  const renderExternalIncomeList = (list: ExternalIncomeRow[], emptyText: string) => {
+    if (list.length === 0) {
+      return (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          {emptyText}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        {list.map((inc) => (
+          <div
+            key={inc.id}
+            className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${batchStatusBadge(
+                      inc.status
+                    )}`}
+                  >
+                    {inc.status}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    Pemasukan Eksternal ({inc.category})
+                  </span>
+                  {inc.division?.name && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                      <Building2 className="h-3 w-3" />
+                      {inc.division.name}
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm font-bold text-slate-900">{inc.source_name}</p>
+                {inc.notes && <p className="text-xs text-slate-600">{inc.notes}</p>}
+                <p className="text-[11px] text-slate-500">
+                  Tanggal: {inc.income_date} · Diajukan oleh {inc.submitter?.full_name ?? "-"} ·{" "}
+                  {formatWibDateTime(inc.created_at)}
+                  {inc.target_account?.name && (
+                    <> · Tujuan: <strong>{inc.target_account.name}</strong></>
+                  )}
+                </p>
+                {inc.rejection_reason && (
+                  <p className="text-xs font-medium text-rose-700">
+                    Alasan Ditolak: {inc.rejection_reason}
+                  </p>
+                )}
+              </div>
+
+              <div className="text-left sm:text-right">
+                <p className="text-[11px] text-slate-500">Nominal Eksternal</p>
+                <p className="font-mono text-base font-bold text-emerald-700">
+                  +{formatRupiah(inc.amount)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+              {inc.receipt_image_path && (
+                <button
+                  type="button"
+                  disabled={loadingReceiptId === inc.id}
+                  onClick={() => handleViewExternalReceipt(inc.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  {loadingReceiptId === inc.id ? "Memuat..." : "Lihat Bukti"}
+                </button>
+              )}
+
+              {isInti && inc.status === "PENDING" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setRejectExtTarget(inc)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Tolak
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setApproveExtTarget(inc)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Setujui &amp; Tambah Saldo Pusat
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Feedback Banners */}
-      {[submitResult, approveState, rejectState].map((st, idx) =>
+      {[submitResult, approveState, rejectState, approveExtState, rejectExtState].map((st, idx) =>
         st ? (
           <div
             key={idx}
@@ -969,10 +1107,21 @@ export function SettlementsManager({
         </>
       )}
 
-      {/* DIVISI View: Submission Form + Own Batch History */}
+      {/* DIVISI View: Submission Form + Own Batch History + External Income Queue */}
       {!isInti && !isDanus && (
         <>
           {renderBatchSubmissionForm("TRANSFER_JAGO")}
+          {externalIncomes.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-base font-bold text-slate-900">
+                Antrean &amp; Riwayat Pemasukan Eksternal Divisi
+              </h2>
+              {renderExternalIncomeList(
+                externalIncomes,
+                "Belum ada pengajuan pemasukan eksternal divisi."
+              )}
+            </div>
+          )}
           <div className="space-y-3">
             <h2 className="text-base font-bold text-slate-900">Riwayat Setoran Divisi Anda</h2>
             {renderBatchList(batches, "Belum ada riwayat batch setoran untuk divisi Anda.")}
@@ -980,7 +1129,7 @@ export function SettlementsManager({
         </>
       )}
 
-      {/* INTI View: Pending Queue / History / Emergency Cash Tab */}
+      {/* INTI View: Pending Queue / External Incomes / History / Emergency Cash Tab */}
       {isInti && (
         <>
           <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1">
@@ -993,7 +1142,18 @@ export function SettlementsManager({
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              Antrean PENDING ({pendingBatches.length})
+              Antrean Setoran ({pendingBatches.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBatchTab("EXTERNAL")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                batchTab === "EXTERNAL"
+                  ? "bg-emerald-700 text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Pemasukan Eksternal ({pendingExternalIncomes.length} PENDING)
             </button>
             <button
               type="button"
@@ -1019,8 +1179,28 @@ export function SettlementsManager({
             </button>
           </div>
 
-          {batchTab === "PENDING" &&
-            renderBatchList(pendingBatches, "Tidak ada antrean setoran PENDING saat ini.")}
+          {batchTab === "PENDING" && (
+            <div className="space-y-5">
+              {pendingExternalIncomes.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-emerald-900">
+                    Pemasukan Eksternal Divisi Menunggu Verifikasi ({pendingExternalIncomes.length})
+                  </h3>
+                  {renderExternalIncomeList(
+                    pendingExternalIncomes,
+                    "Tidak ada pemasukan eksternal PENDING."
+                  )}
+                </div>
+              )}
+              {renderBatchList(pendingBatches, "Tidak ada antrean setoran PENDING saat ini.")}
+            </div>
+          )}
+
+          {batchTab === "EXTERNAL" &&
+            renderExternalIncomeList(
+              externalIncomes,
+              "Belum ada pengajuan pemasukan eksternal divisi."
+            )}
 
           {batchTab === "HISTORY" &&
             renderBatchList(historyBatches, "Belum ada riwayat setoran yang diproses.")}
@@ -1189,6 +1369,148 @@ export function SettlementsManager({
                 className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {isRejecting ? "Menolak..." : "Konfirmasi Tolak"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Approve External Income (INTI only) */}
+      {isInti && approveExtTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            action={async (fd) => {
+              await approveExtAction(fd);
+              setApproveExtTarget(null);
+            }}
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-emerald-800">
+                Setujui Pemasukan Eksternal Divisi
+              </h3>
+              <button
+                type="button"
+                onClick={() => setApproveExtTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <input type="hidden" name="incomeId" value={approveExtTarget.id} />
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <p className="font-bold text-slate-900">{approveExtTarget.source_name}</p>
+              <p className="text-slate-600">
+                Divisi: <strong>{approveExtTarget.division?.name ?? "-"}</strong> · Nominal:{" "}
+                <strong className="font-mono text-emerald-700">
+                  +{formatRupiah(approveExtTarget.amount)}
+                </strong>
+              </p>
+              {approveExtTarget.notes && (
+                <p className="text-slate-500">{approveExtTarget.notes}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Akun Dompet Pusat Tujuan (INTI_WALLET) *
+              </label>
+              <select
+                name="targetAccountId"
+                required
+                defaultValue={approveExtTarget.target_account_id ?? activeIntiAccounts[0]?.id ?? ""}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                {activeIntiAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} [{acc.account_type}] ({formatRupiah(acc.current_balance)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setApproveExtTarget(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isApprovingExt || activeIntiAccounts.length === 0}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {isApprovingExt ? "Memproses..." : "Setujui & Tambah Saldo"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Reject External Income (INTI only) */}
+      {isInti && rejectExtTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            action={async (fd) => {
+              await rejectExtAction(fd);
+              setRejectExtTarget(null);
+            }}
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-rose-800">
+                Tolak Pemasukan Eksternal Divisi
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectExtTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <input type="hidden" name="incomeId" value={rejectExtTarget.id} />
+
+            <p className="text-xs text-slate-600">
+              Pengajuan <strong>{rejectExtTarget.source_name}</strong> (
+              <strong className="font-mono">{formatRupiah(rejectExtTarget.amount)}</strong>) akan
+              ditolak dan bukti transaksi akan dihapus otomatis dari Storage.
+            </p>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Alasan Penolakan (Wajib) *
+              </label>
+              <textarea
+                name="rejectionReason"
+                rows={3}
+                required
+                minLength={3}
+                maxLength={250}
+                placeholder="Contoh: Dana belum masuk mutasi rekening atau bukti buram"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRejectExtTarget(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isRejectingExt}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {isRejectingExt ? "Menolak..." : "Konfirmasi Tolak"}
               </button>
             </div>
           </form>
