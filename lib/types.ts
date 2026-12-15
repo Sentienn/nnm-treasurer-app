@@ -26,6 +26,7 @@ export interface DivisionRow {
   id: string;
   name: string;
   rab_budget: number;
+  kas_divisi_nominal?: number;
   is_active: boolean;
   created_at: string;
 }
@@ -80,7 +81,7 @@ export type PaymentFeeType =
   | "FINE"
   | "EXIT_SETTLEMENT";
 
-export type PaymentMethod = "CASH" | "TRANSFER";
+export type PaymentMethod = "CASH" | "TRANSFER" | "QRIS";
 
 export type PaymentStatus =
   | "COLLECTED_DIVISI"
@@ -110,6 +111,7 @@ export interface MemberRow {
   nim: string;
   division_id: string;
   status: MemberStatus;
+  danus_day?: DanusDay | null;
   exited_at: string | null;
   created_at: string;
   division?: { id: string; name: string } | null;
@@ -131,6 +133,9 @@ export interface FineAndSettlementRow {
   member_id: string;
   type: FineType;
   reference_id: string | null;
+  danus_session_id?: string | null;
+  payment_method?: PaymentMethod | null;
+  cash_account_id?: string | null;
   original_amount: number;
   adjusted_amount: number;
   paid_amount: number;
@@ -148,6 +153,7 @@ export interface MemberPaymentRow {
   amount: number;
   payment_method: PaymentMethod;
   cash_account_id: string | null;
+  proof_image_path?: string | null;
   status: PaymentStatus;
   settlement_batch_id: string | null;
   is_historical: boolean;
@@ -196,13 +202,31 @@ export interface SettlementBatchRow {
 // FASE 3 TYPES: DANUS, FINES & RECEIVABLES, EXPENSES & TRANSFERS
 // ============================================================================
 
+export type DanusDay = "SENIN" | "SELASA" | "RABU" | "KAMIS" | "JUMAT";
+
+export type DanusPaymentMethod = "CASH" | "QRIS";
+
 export type DanusCapitalSource = "INTI_CASH" | "PERSONAL_ADVANCE";
 
-export type DanusSessionStatus = "OPEN" | "CLOSED";
+export type DanusSessionStatus = "OPEN" | "CLOSED" | "CANCELLED";
 
 export type DanusPickupStatus = "PENDING" | "TAKEN" | "FORFEITED";
 
 export type DanusPaymentStatus = "UNPAID" | "PAID_ON_TIME" | "PAID_LATE" | "DEBT";
+
+export interface DanusDayQuotaRow {
+  id: string;
+  division_id: string;
+  day_of_week: DanusDay;
+  quota: number;
+}
+
+export interface DanusDayMenuRow {
+  day_of_week: DanusDay;
+  menu_name: string;
+  notes: string | null;
+  updated_at: string;
+}
 
 export type ExpenseTxType =
   | "OPENING_BALANCE"
@@ -218,6 +242,7 @@ export interface DanusSettingsConfig {
   danusUnitPrice: number;
   danusLateFine: number;
   danusCutoffTime: string;
+  danusPlottingOpen: boolean;
 }
 
 export interface DanusParticipantRow {
@@ -226,6 +251,8 @@ export interface DanusParticipantRow {
   member_id: string;
   pickup_status: DanusPickupStatus;
   payment_status: DanusPaymentStatus;
+  payment_method?: DanusPaymentMethod | null;
+  payment_account_id?: string | null;
   amount_paid: number;
   fine_generated: boolean;
   member?: {
@@ -237,16 +264,47 @@ export interface DanusParticipantRow {
   } | null;
 }
 
+export interface DanusSessionFinanceSummary {
+  /** Pokok terkumpul dari peserta sesi (PAID_ON_TIME/PAID_LATE) + pokok DANUS_DEBT yang sudah dibayar */
+  realizedRevenueTotal: number;
+  /** Rincian omzet pokok Tunai (CASH) */
+  cashRevenueAmount: number;
+  cashPackageCount: number;
+  /** Rincian omzet pokok QRIS */
+  qrisRevenueAmount: number;
+  qrisPackageCount: number;
+  /** Omzet pokok tanpa label metode (legacy sebelum Fase 5B) */
+  unspecifiedRevenueAmount: number;
+  unspecifiedPackageCount: number;
+  /** Laba / Rugi bersih realisasi (realizedRevenueTotal - capital_amount) */
+  netRealizedProfit: number;
+  /** Info Piutang Danus (DANUS_DEBT) terpisah dari omzet */
+  debtTotalCount: number;
+  debtUnpaidCount: number;
+  debtUnpaidAmount: number;
+  debtPaidCount: number;
+  debtPaidAmount: number;
+  /** Info Denda Telat Danus (DANUS_LATE) terpisah dari omzet */
+  lateFineTotalCount: number;
+  lateFineUnpaidCount: number;
+  lateFineUnpaidAmount: number;
+  lateFinePaidCount: number;
+  lateFinePaidAmount: number;
+}
+
 export interface DanusSessionRow {
   id: string;
   title: string;
   session_date: string;
+  session_day?: DanusDay | null;
   cutoff_at: string;
   unit_price: number;
   late_fine_amount: number;
   capital_source: DanusCapitalSource;
   capital_account_id: string | null;
   capital_amount: number;
+  product_capital_amount?: number;
+  packaging_capital_amount?: number;
   capital_owner_name: string | null;
   total_gross_revenue: number;
   capital_reimbursed: number;
@@ -258,6 +316,7 @@ export interface DanusSessionRow {
   capital_account?: { id: string; name: string } | null;
   creator?: { id: string; full_name: string } | null;
   participants: DanusParticipantRow[];
+  financeSummary?: DanusSessionFinanceSummary;
 }
 
 export interface FineWithMemberRow extends FineAndSettlementRow {
@@ -270,6 +329,8 @@ export interface FineWithMemberRow extends FineAndSettlementRow {
     division?: { id: string; name: string } | null;
   } | null;
   creator?: { id: string; full_name: string } | null;
+  danus_session?: { id: string; title: string; session_date: string } | null;
+  cash_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
 }
 
 export interface ExpenseAndTransferRow {
@@ -343,3 +404,92 @@ export interface AuditLogRow {
     role: UserRole;
   } | null;
 }
+
+// ============================================================================
+// FASE 5A TYPES: EXTERNAL INCOMES
+// ============================================================================
+
+export type ExternalIncomeCategory = "CAMPUS_FUND" | "SPONSOR" | "DONATION" | "OTHER";
+
+export type ExternalIncomeStatus = "PENDING" | "APPROVED" | "REJECTED" | "VOIDED";
+
+export interface ExternalIncomeRow {
+  id: string;
+  source_name: string;
+  category: ExternalIncomeCategory;
+  amount: number;
+  income_date: string;
+  notes: string | null;
+  receipt_image_path: string | null;
+  division_id: string | null;
+  target_account_id: string | null;
+  status: ExternalIncomeStatus;
+  submitted_by: string;
+  verified_by: string | null;
+  verified_at: string | null;
+  rejection_reason: string | null;
+  created_at: string;
+  division?: { id: string; name: string } | null;
+  target_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
+  submitter?: { id: string; full_name: string; role?: UserRole } | null;
+  verifier?: { id: string; full_name: string } | null;
+}
+
+// ============================================================================
+// FASE 6 TYPES: MULTI-ITEM EXPENSE BATCHES, PARTIAL AUDIT & AI OCR AUTOFILL
+// ============================================================================
+
+export type ExpenseBatchType = "RAB_EXPENSE" | "REIMBURSE_REQUEST";
+
+export type ExpenseBatchStatus =
+  | "PENDING"
+  | "PARTIAL_APPROVED"
+  | "APPROVED"
+  | "REJECTED";
+
+export type ExpenseBatchItemStatus = "PENDING" | "APPROVED" | "REJECTED";
+
+export interface ExpenseBatchItemRow {
+  id: string;
+  batch_id: string;
+  item_name: string;
+  description: string | null;
+  expense_date: string;
+  amount: number;
+  receipt_url: string | null;
+  status: ExpenseBatchItemStatus;
+  rejection_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface ExpenseBatchRow {
+  id: string;
+  division_id: string;
+  submitted_by: string;
+  title: string;
+  expense_type: ExpenseBatchType;
+  payee_name: string | null;
+  status: ExpenseBatchStatus;
+  requested_total: number;
+  approved_total: number;
+  source_account_id: string | null;
+  override_budget_note: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+  division?: { id: string; name: string } | null;
+  source_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
+  submitter?: { id: string; full_name: string } | null;
+  approver?: { id: string; full_name: string } | null;
+  items: ExpenseBatchItemRow[];
+}
+
+export interface ReceiptOcrDraft {
+  item_name: string | null;
+  expense_date: string | null;
+  amount: number | null;
+  notes: string | null;
+}
+

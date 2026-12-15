@@ -37,7 +37,7 @@ export default async function MembersPage() {
     membersQuery,
     supabase
       .from("divisions")
-      .select("id, name, rab_budget, is_active, created_at")
+      .select("id, name, rab_budget, kas_divisi_nominal, is_active, created_at")
       .order("name", { ascending: true }),
     getFeeSettingsConfig(),
   ]);
@@ -102,6 +102,7 @@ export default async function MembersPage() {
   const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
     ...d,
     rab_budget: Number(d.rab_budget ?? 0),
+    kas_divisi_nominal: Number(d.kas_divisi_nominal ?? 0),
   }));
 
   return (

@@ -186,6 +186,7 @@ export function MembersManager({
 
   const exitPreview = useMemo(() => {
     if (!exitMember) return null;
+    const divObj = divisions.find((d) => d.id === exitMember.division_id);
     return calculateExitPreview({
       memberId: exitMember.id,
       exitMonth,
@@ -193,8 +194,9 @@ export function MembersManager({
       waivers,
       payments,
       fines,
+      divisionKasNominal: divObj?.kas_divisi_nominal ?? settings.kasDivisiNominal,
     });
-  }, [exitMember, exitMonth, settings, waivers, payments, fines]);
+  }, [exitMember, exitMonth, settings, waivers, payments, fines, divisions]);
 
   const activeCount = members.filter((m) => m.status === "ACTIVE").length;
   const exitedCount = members.filter((m) => m.status === "EXITED").length;

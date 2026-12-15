@@ -47,8 +47,8 @@ const payFineSchema = z.object({
     .regex(/^\d+$/, "Nominal pelunasan harus bilangan bulat Rupiah (> 0).")
     .transform((v) => Number(v))
     .refine((n) => Number.isSafeInteger(n) && n > 0, "Nominal pelunasan harus lebih dari Rp 0."),
-  paymentMethod: z.enum(["CASH", "TRANSFER"]),
-  cashAccountId: z.string().uuid("Akun kas tujuan wajib dipilih."),
+  paymentMethod: z.enum(["CASH", "QRIS"]),
+  cashAccountId: z.string().uuid("Akun dompet tujuan wajib dipilih."),
 });
 
 export async function createManualFineAction(
@@ -205,6 +205,7 @@ export async function payFineAction(
   revalidatePath("/cash");
   revalidatePath("/settlements");
   revalidatePath("/accounts");
+  revalidatePath("/reports");
   revalidatePath("/");
 
   return {

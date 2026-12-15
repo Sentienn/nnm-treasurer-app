@@ -2,6 +2,7 @@ import { BarChart3 } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { getEffectiveFeeNominal } from "@/lib/fees";
 import { formatWibDateTime } from "@/lib/format";
 import {
   ReportsDashboard,
@@ -11,7 +12,7 @@ import {
   type MemberDuesReportRow,
   type SettlementReportRow,
 } from "@/components/ReportsDashboard";
-import type { CashAccountRow, DivisionRabSummary, WalletGroup } from "@/lib/types";
+import type { CashAccountRow, DivisionRabSummary, MemberWaiverRow, WalletGroup } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -50,9 +51,13 @@ export default async function ReportsPage() {
     accountsRes,
     settings,
     expensesRes,
+    expenseBatchesRes,
+    expenseBatchItemsRes,
+    externalIncomesRes,
     settlementsRes,
     membersRes,
     paymentsRes,
+    waiversRes,
     danusSessionsRes,
     finesRes,
     divisionsRes,
@@ -61,7 +66,7 @@ export default async function ReportsPage() {
     accountsQuery,
     getFeeSettingsConfig(),
 
-    // Expenses & Transfers (INTI: all APPROVED; DIVISI: own division; DANUS: none)
+    // Legacy Expenses & Transfers (INTI: all APPROVED; DIVISI: own division; DANUS: none)
     user.role === "DANUS"
       ? Promise.resolve({ data: [], error: null })
       : (() => {
@@ -69,6 +74,58 @@ export default async function ReportsPage() {
             .from("expenses_and_transfers")
             .select(
               "id, tx_type, division_id, amount, description, status, created_at, approved_at, division:divisions(id, name), source_account:cash_accounts!expenses_and_transfers_source_account_id_fkey(id, name), target_account:cash_accounts!expenses_and_transfers_target_account_id_fkey(id, name)"
+            )
+            .order("created_at", { ascending: false })
+            .limit(500);
+          if (user.role === "INTI") {
+            q = q.eq("status", "APPROVED");
+          } else {
+            q = q.eq("division_id", safeDivId).neq("status", "VOIDED");
+          }
+          return q;
+        })(),
+
+    // Fase 6 Multi-Item Expense Batches (INTI: APPROVED & PARTIAL_APPROVED; DIVISI: own division; DANUS: none)
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : (() => {
+          let q = supabase
+            .from("expense_batches")
+            .select(
+              "id, division_id, title, expense_type, payee_name, status, requested_total, approved_total, created_at, approved_at, division:divisions(id, name), source_account:cash_accounts!expense_batches_source_account_id_fkey(id, name)"
+            )
+            .order("created_at", { ascending: false })
+            .limit(500);
+          if (user.role === "INTI") {
+            q = q.in("status", ["APPROVED", "PARTIAL_APPROVED"]);
+          } else {
+            q = q.eq("division_id", safeDivId);
+          }
+          return q;
+        })(),
+
+    // Fase 6 Expense Batch Items for RAB realization (INTI & DIVISI only, no double counting)
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : (() => {
+          let q = supabase
+            .from("expense_batch_items")
+            .select("amount, status, batch:expense_batches!inner(division_id, status)")
+            .in("status", ["PENDING", "APPROVED"]);
+          if (user.role === "DIVISI") {
+            q = q.eq("batch.division_id", safeDivId);
+          }
+          return q;
+        })(),
+
+    // External Incomes (INTI: all APPROVED; DIVISI: own division non-voided; DANUS: none)
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : (() => {
+          let q = supabase
+            .from("external_incomes")
+            .select(
+              "id, source_name, category, amount, income_date, notes, status, created_at, verified_at, division:divisions(id, name), target_account:cash_accounts!external_incomes_target_account_id_fkey(id, name)"
             )
             .order("created_at", { ascending: false })
             .limit(500);
@@ -113,7 +170,7 @@ export default async function ReportsPage() {
           return q;
         })(),
 
-    // Member payments non-voided (INTI & DIVISI only)
+    // Member payments non-voided (INTI & DIVISI only; higher limit for multi-period rows)
     user.role === "DANUS"
       ? Promise.resolve({ data: [], error: null })
       : supabase
@@ -123,7 +180,16 @@ export default async function ReportsPage() {
           )
           .neq("status", "VOIDED")
           .order("created_at", { ascending: false })
-          .limit(2000),
+          .limit(5000),
+
+    // Member waivers (INTI & DIVISI only)
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from("member_waivers")
+          .select(
+            "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at"
+          ),
 
     // Danus sessions (INTI & DANUS only)
     user.role === "DIVISI"
@@ -148,13 +214,13 @@ export default async function ReportsPage() {
           .order("created_at", { ascending: false })
           .limit(500),
 
-    // Divisions for RAB summary (INTI & DIVISI only)
+    // Divisions for RAB summary & KAS_DIVISI rates (INTI & DIVISI only)
     user.role === "DANUS"
       ? Promise.resolve({ data: [], error: null })
       : (() => {
           let q = supabase
             .from("divisions")
-            .select("id, name, rab_budget, is_active")
+            .select("id, name, rab_budget, kas_divisi_nominal, is_active")
             .eq("is_active", true)
             .order("name", { ascending: true });
           if (user.role === "DIVISI") {
@@ -220,6 +286,56 @@ export default async function ReportsPage() {
       amount: Number(tx.amount ?? 0),
       flow,
       status: tx.status,
+    });
+  }
+
+  // Fase 6 Multi-Item Expense Batches (terpisah dari expenses_and_transfers -> tanpa double counting)
+  for (const batch of expenseBatchesRes.data ?? []) {
+    const src = Array.isArray(batch.source_account)
+      ? batch.source_account[0] ?? null
+      : batch.source_account ?? null;
+    const div = Array.isArray(batch.division) ? batch.division[0] ?? null : batch.division ?? null;
+    const approvedAmt = Number(batch.approved_total ?? 0);
+    const requestedAmt = Number(batch.requested_total ?? 0);
+
+    // Untuk INTI, hanya tampilkan paket yang memiliki realisasi pencairan (> 0)
+    if (user.role === "INTI" && approvedAmt <= 0) continue;
+
+    const displayAmount =
+      batch.status === "APPROVED" || batch.status === "PARTIAL_APPROVED"
+        ? approvedAmt
+        : requestedAmt;
+
+    ledgerRows.push({
+      id: `batch-${batch.id}`,
+      dateIso: batch.approved_at ?? batch.created_at,
+      category: batch.expense_type,
+      description: `${div?.name ? `[${div.name}] ` : ""}${batch.title}${
+        batch.payee_name ? ` (Penerima: ${batch.payee_name})` : ""
+      }`,
+      accountFlow: src ? `Dari ${src.name}` : batch.status === "REJECTED" ? "Ditolak" : "Menunggu audit",
+      amount: displayAmount,
+      flow: "OUT",
+      status: batch.status,
+    });
+  }
+
+  for (const inc of externalIncomesRes.data ?? []) {
+    const tgt = Array.isArray(inc.target_account)
+      ? inc.target_account[0] ?? null
+      : inc.target_account ?? null;
+    const div = Array.isArray(inc.division) ? inc.division[0] ?? null : inc.division ?? null;
+    ledgerRows.push({
+      id: `ext-${inc.id}`,
+      dateIso: inc.verified_at ?? inc.created_at,
+      category: "EXTERNAL_INCOME",
+      description: `${div?.name ? `[${div.name}] ` : ""}${inc.source_name}${
+        inc.notes ? ` — ${inc.notes}` : ""
+      }`,
+      accountFlow: tgt ? `Ke ${tgt.name}` : "Menunggu verifikasi",
+      amount: Number(inc.amount ?? 0),
+      flow: "IN",
+      status: inc.status,
     });
   }
 
@@ -298,9 +414,27 @@ export default async function ReportsPage() {
   ledgerRows.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
 
   // Build Member 7-Month Dues Recap (INTI & DIVISI)
+  // Accurately aggregates multi-row member_payments and excludes EXITED members with 0 transactions
+  const waivers: MemberWaiverRow[] = (waiversRes.data ?? []).map((w) => ({
+    ...w,
+    reduced_amount: Number(w.reduced_amount ?? 0),
+  }));
+
+  const divisionKasMap = new Map<string, number>();
+  for (const d of divisionsRes.data ?? []) {
+    divisionKasMap.set(d.id, Number(d.kas_divisi_nominal ?? settings.kasDivisiNominal));
+  }
+
   const memberPaymentTotals = new Map<
     string,
-    { kasPleno: number; kasDivisi: number; seragam: number; exitSettlement: number }
+    {
+      kasPleno: number;
+      kasDivisi: number;
+      seragam: number;
+      exitSettlement: number;
+      plenoByMonth: Map<number, number>;
+      divisiByMonth: Map<number, number>;
+    }
   >();
 
   for (const p of paymentsRes.data ?? []) {
@@ -311,37 +445,86 @@ export default async function ReportsPage() {
       kasDivisi: 0,
       seragam: 0,
       exitSettlement: 0,
+      plenoByMonth: new Map<number, number>(),
+      divisiByMonth: new Map<number, number>(),
     };
     const amt = Number(p.amount ?? 0);
-    if (p.fee_type === "KAS_PLENO") entry.kasPleno += amt;
-    else if (p.fee_type === "KAS_DIVISI") entry.kasDivisi += amt;
-    else if (p.fee_type === "SERAGAM") entry.seragam += amt;
-    else if (p.fee_type === "EXIT_SETTLEMENT") entry.exitSettlement += amt;
+    if (p.fee_type === "KAS_PLENO") {
+      entry.kasPleno += amt;
+      if (p.period_month) {
+        entry.plenoByMonth.set(
+          p.period_month,
+          (entry.plenoByMonth.get(p.period_month) ?? 0) + amt
+        );
+      }
+    } else if (p.fee_type === "KAS_DIVISI") {
+      entry.kasDivisi += amt;
+      if (p.period_month) {
+        entry.divisiByMonth.set(
+          p.period_month,
+          (entry.divisiByMonth.get(p.period_month) ?? 0) + amt
+        );
+      }
+    } else if (p.fee_type === "SERAGAM") {
+      entry.seragam += amt;
+    } else if (p.fee_type === "EXIT_SETTLEMENT") {
+      entry.exitSettlement += amt;
+    }
     memberPaymentTotals.set(p.member_id, entry);
   }
 
-  const memberDuesRows: MemberDuesReportRow[] = (membersRes.data ?? []).map((m) => {
-    const div = Array.isArray(m.division) ? m.division[0] ?? null : m.division ?? null;
-    const totals = memberPaymentTotals.get(m.id) ?? {
-      kasPleno: 0,
-      kasDivisi: 0,
-      seragam: 0,
-      exitSettlement: 0,
-    };
-    return {
-      id: m.id,
-      fullName: m.full_name,
-      nim: m.nim,
-      divisionName: div?.name ?? "-",
-      status: m.status,
-      kasPleno: totals.kasPleno,
-      kasDivisi: totals.kasDivisi,
-      seragam: totals.seragam,
-      exitSettlement: totals.exitSettlement,
-      totalPaid:
-        totals.kasPleno + totals.kasDivisi + totals.seragam + totals.exitSettlement,
-    };
-  });
+  const memberDuesRows: MemberDuesReportRow[] = (membersRes.data ?? [])
+    .map((m) => {
+      const div = Array.isArray(m.division) ? m.division[0] ?? null : m.division ?? null;
+      const totals = memberPaymentTotals.get(m.id) ?? {
+        kasPleno: 0,
+        kasDivisi: 0,
+        seragam: 0,
+        exitSettlement: 0,
+        plenoByMonth: new Map<number, number>(),
+        divisiByMonth: new Map<number, number>(),
+      };
+      const totalPaid =
+        totals.kasPleno + totals.kasDivisi + totals.seragam + totals.exitSettlement;
+
+      // EXITED members are never counted as routine cash arrears
+      let arrears = 0;
+      if (m.status === "ACTIVE") {
+        const divKas = divisionKasMap.get(m.division_id) ?? settings.kasDivisiNominal;
+        for (let month = 1; month <= settings.periodMonths; month += 1) {
+          const expPleno = getEffectiveFeeNominal(waivers, m.id, "KAS_PLENO", month, settings);
+          const paidPleno = totals.plenoByMonth.get(month) ?? 0;
+          arrears += Math.max(0, expPleno - paidPleno);
+
+          const expDivisi = getEffectiveFeeNominal(
+            waivers,
+            m.id,
+            "KAS_DIVISI",
+            month,
+            settings,
+            divKas
+          );
+          const paidDivisi = totals.divisiByMonth.get(month) ?? 0;
+          arrears += Math.max(0, expDivisi - paidDivisi);
+        }
+      }
+
+      return {
+        id: m.id,
+        fullName: m.full_name,
+        nim: m.nim,
+        divisionName: div?.name ?? "-",
+        status: m.status,
+        kasPleno: totals.kasPleno,
+        kasDivisi: totals.kasDivisi,
+        seragam: totals.seragam,
+        exitSettlement: totals.exitSettlement,
+        totalPaid,
+        arrears,
+      };
+    })
+    // Exclude EXITED members with 0 transactions from dues recap
+    .filter((row) => row.status === "ACTIVE" || row.totalPaid > 0);
 
   // Build Danus Session Recap (INTI & DANUS)
   const danusSessionRows: DanusSessionReportRow[] = (danusSessionsRes.data ?? []).map((s) => {
@@ -394,7 +577,7 @@ export default async function ReportsPage() {
     };
   });
 
-  // Build Division RAB Summary (INTI & DIVISI)
+  // Build Division RAB Summary (INTI & DIVISI) — legacy expenses_and_transfers + Fase 6 expense_batch_items
   const approvedMap = new Map<string, number>();
   const pendingMap = new Map<string, number>();
   for (const row of rabUsageRes.data ?? []) {
@@ -404,6 +587,17 @@ export default async function ReportsPage() {
       approvedMap.set(row.division_id, (approvedMap.get(row.division_id) ?? 0) + amt);
     } else if (row.status === "PENDING") {
       pendingMap.set(row.division_id, (pendingMap.get(row.division_id) ?? 0) + amt);
+    }
+  }
+  for (const row of expenseBatchItemsRes.data ?? []) {
+    const batchObj = Array.isArray(row.batch) ? row.batch[0] ?? null : row.batch ?? null;
+    const divId = batchObj?.division_id;
+    if (!divId) continue;
+    const amt = Number(row.amount ?? 0);
+    if (row.status === "APPROVED") {
+      approvedMap.set(divId, (approvedMap.get(divId) ?? 0) + amt);
+    } else if (row.status === "PENDING" && batchObj?.status === "PENDING") {
+      pendingMap.set(divId, (pendingMap.get(divId) ?? 0) + amt);
     }
   }
 

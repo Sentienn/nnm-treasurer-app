@@ -39,7 +39,12 @@ export async function getDanusSettingsConfig(): Promise<DanusSettingsConfig> {
   const { data } = await supabase
     .from("app_settings")
     .select("key, value")
-    .in("key", ["danus_unit_price", "danus_late_fine", "danus_cutoff_time"]);
+    .in("key", [
+      "danus_unit_price",
+      "danus_late_fine",
+      "danus_cutoff_time",
+      "danus_plotting_open",
+    ]);
 
   const map = new Map<string, string>();
   for (const row of data ?? []) {
@@ -53,10 +58,12 @@ export async function getDanusSettingsConfig(): Promise<DanusSettingsConfig> {
 
   const rawCutoff = (map.get("danus_cutoff_time") ?? "10:00").trim();
   const danusCutoffTime = /^\d{2}:\d{2}$/.test(rawCutoff) ? rawCutoff : "10:00";
+  const danusPlottingOpen = (map.get("danus_plotting_open") ?? "false").trim().toLowerCase() === "true";
 
   return {
-    danusUnitPrice: toInt(map.get("danus_unit_price"), 60000),
+    danusUnitPrice: toInt(map.get("danus_unit_price"), 30000),
     danusLateFine: toInt(map.get("danus_late_fine"), 30000),
     danusCutoffTime,
+    danusPlottingOpen,
   };
 }

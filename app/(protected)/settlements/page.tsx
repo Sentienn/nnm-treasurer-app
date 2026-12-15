@@ -6,6 +6,7 @@ import { SettlementsManager } from "@/components/SettlementsManager";
 import type {
   CashAccountRow,
   DivisionRow,
+  ExternalIncomeRow,
   MemberPaymentRow,
   SettlementBatchRow,
 } from "@/lib/types";
@@ -46,45 +47,69 @@ export default async function SettlementsPage() {
     batchesQuery = batchesQuery.eq("source_wallet", "DANUS_WALLET");
   }
 
-  const [batchesRes, collectedRes, divisiAccRes, danusAccRes, intiAccRes, divisionsRes, settings] =
-    await Promise.all([
-      batchesQuery,
-      user.role === "DANUS"
-        ? Promise.resolve({ data: [], error: null })
-        : supabase
-            .from("member_payments")
+  const [
+    batchesRes,
+    collectedRes,
+    divisiAccRes,
+    danusAccRes,
+    intiAccRes,
+    divisionsRes,
+    settings,
+    externalIncomesRes,
+  ] = await Promise.all([
+    batchesQuery,
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from("member_payments")
+          .select(
+            "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
+          )
+          .eq("status", "COLLECTED_DIVISI")
+          .is("settlement_batch_id", null)
+          .order("created_at", { ascending: true }),
+    user.role === "DANUS" ? Promise.resolve({ data: [], error: null }) : divisiAccountsQuery,
+    user.role === "DIVISI"
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from("cash_accounts")
+          .select(
+            "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
+          )
+          .eq("wallet_group", "DANUS_WALLET")
+          .eq("is_active", true)
+          .order("name", { ascending: true }),
+    supabase
+      .from("cash_accounts")
+      .select(
+        "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
+      )
+      .eq("wallet_group", "INTI_WALLET")
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+    supabase
+      .from("divisions")
+      .select("id, name, rab_budget, is_active, created_at")
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+    getFeeSettingsConfig(),
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : (() => {
+          let q = supabase
+            .from("external_incomes")
             .select(
-              "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
+              "id, source_name, category, amount, income_date, notes, receipt_image_path, division_id, target_account_id, status, submitted_by, verified_by, verified_at, rejection_reason, created_at, division:divisions(id, name), target_account:cash_accounts!external_incomes_target_account_id_fkey(id, name, wallet_group), submitter:users!external_incomes_submitted_by_fkey(id, full_name, role), verifier:users!external_incomes_verified_by_fkey(id, full_name)"
             )
-            .eq("status", "COLLECTED_DIVISI")
-            .is("settlement_batch_id", null)
-            .order("created_at", { ascending: true }),
-      user.role === "DANUS" ? Promise.resolve({ data: [], error: null }) : divisiAccountsQuery,
-      user.role === "DIVISI"
-        ? Promise.resolve({ data: [], error: null })
-        : supabase
-            .from("cash_accounts")
-            .select(
-              "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
-            )
-            .eq("wallet_group", "DANUS_WALLET")
-            .eq("is_active", true)
-            .order("name", { ascending: true }),
-      supabase
-        .from("cash_accounts")
-        .select(
-          "id, name, wallet_group, account_type, division_id, current_balance, is_active, created_at"
-        )
-        .eq("wallet_group", "INTI_WALLET")
-        .eq("is_active", true)
-        .order("name", { ascending: true }),
-      supabase
-        .from("divisions")
-        .select("id, name, rab_budget, is_active, created_at")
-        .eq("is_active", true)
-        .order("name", { ascending: true }),
-      getFeeSettingsConfig(),
-    ]);
+            .not("division_id", "is", null)
+            .order("created_at", { ascending: false })
+            .limit(100);
+          if (user.role === "DIVISI") {
+            q = q.eq("division_id", user.divisionId ?? "00000000-0000-0000-0000-000000000000");
+          }
+          return q;
+        })(),
+  ]);
 
   // Count payments per DIVISI batch
   const rawBatches = batchesRes.data ?? [];
@@ -168,6 +193,17 @@ export default async function SettlementsPage() {
     rab_budget: Number(d.rab_budget ?? 0),
   }));
 
+  const externalIncomes: ExternalIncomeRow[] = (externalIncomesRes.data ?? []).map((row) => ({
+    ...row,
+    amount: Number(row.amount ?? 0),
+    division: Array.isArray(row.division) ? row.division[0] ?? null : row.division ?? null,
+    target_account: Array.isArray(row.target_account)
+      ? row.target_account[0] ?? null
+      : row.target_account ?? null,
+    submitter: Array.isArray(row.submitter) ? row.submitter[0] ?? null : row.submitter ?? null,
+    verifier: Array.isArray(row.verifier) ? row.verifier[0] ?? null : row.verifier ?? null,
+  }));
+
   return (
     <div className="space-y-6">
       <div className="flex items-start gap-3">
@@ -202,6 +238,7 @@ export default async function SettlementsPage() {
         jagoAccountInfo={settings.jagoAccountInfo}
         collectedPayments={collectedPayments}
         batches={batches}
+        externalIncomes={externalIncomes}
         divisiAccounts={divisiAccounts}
         danusAccounts={danusAccounts}
         intiAccounts={intiAccounts}

@@ -106,11 +106,13 @@ export default async function DashboardPage() {
     accountsRes,
     intiPendingSettlementsRes,
     intiPendingExpensesRes,
+    intiPendingBatchesRes,
     openDanusSessionsRes,
     intiOpenFinesRes,
     divisiCollectedRes,
     divisiBudgetRes,
     divisiRabUsageRes,
+    divisiBatchRabUsageRes,
   ] = await Promise.all([
     accountsQuery,
 
@@ -124,6 +126,13 @@ export default async function DashboardPage() {
     user.role === "INTI"
       ? supabase
           .from("expenses_and_transfers")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "PENDING")
+      : Promise.resolve({ count: 0, error: null }),
+
+    user.role === "INTI"
+      ? supabase
+          .from("expense_batches")
           .select("id", { count: "exact", head: true })
           .eq("status", "PENDING")
       : Promise.resolve({ count: 0, error: null }),
@@ -167,6 +176,14 @@ export default async function DashboardPage() {
           .in("tx_type", ["RAB_EXPENSE", "REIMBURSE_REQUEST"])
           .in("status", ["PENDING", "APPROVED"])
       : Promise.resolve({ data: [], error: null }),
+
+    user.role === "DIVISI"
+      ? supabase
+          .from("expense_batch_items")
+          .select("amount, status, batch:expense_batches!inner(division_id, status)")
+          .eq("batch.division_id", safeDivId)
+          .in("status", ["PENDING", "APPROVED"])
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   const accounts: CashAccountRow[] = (accountsRes.data ?? []).map((row) => ({
@@ -180,7 +197,8 @@ export default async function DashboardPage() {
 
   if (user.role === "INTI") {
     const pendingSettlementsCount = intiPendingSettlementsRes.count ?? 0;
-    const pendingExpensesCount = intiPendingExpensesRes.count ?? 0;
+    const pendingExpensesCount =
+      (intiPendingExpensesRes.count ?? 0) + (intiPendingBatchesRes.count ?? 0);
     const openDanusCount = openDanusSessionsRes.count ?? 0;
     const openFinesRows = intiOpenFinesRes.data ?? [];
     const openFinesTotal = openFinesRows.reduce(
@@ -239,10 +257,18 @@ export default async function DashboardPage() {
       0
     );
     const rabBudget = Number(divisiBudgetRes.data?.rab_budget ?? 0);
-    const rabUsed = (divisiRabUsageRes.data ?? []).reduce(
+    const legacyRabUsed = (divisiRabUsageRes.data ?? []).reduce(
       (sum, r) => sum + Math.trunc(Number(r.amount ?? 0)),
       0
     );
+    const batchRabUsed = (divisiBatchRabUsageRes.data ?? []).reduce((sum, r) => {
+      const batchObj = Array.isArray(r.batch) ? r.batch[0] ?? null : r.batch ?? null;
+      if (r.status === "APPROVED" || (r.status === "PENDING" && batchObj?.status === "PENDING")) {
+        return sum + Math.trunc(Number(r.amount ?? 0));
+      }
+      return sum;
+    }, 0);
+    const rabUsed = legacyRabUsed + batchRabUsed;
     const remainingRab = Math.max(0, rabBudget - rabUsed);
 
     taskCards.push(
