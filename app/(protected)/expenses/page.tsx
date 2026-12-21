@@ -1,6 +1,7 @@
 import { FileSpreadsheet } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { getCachedDivisions } from "@/lib/reference-cache";
 import { ExpensesManager } from "@/components/ExpensesManager";
 import type {
   CashAccountRow,
@@ -44,16 +45,6 @@ export default async function ExpensesPage() {
     ]);
   }
 
-  let divisionsQuery = supabase
-    .from("divisions")
-    .select("id, name, rab_budget, is_active")
-    .eq("is_active", true)
-    .order("name", { ascending: true });
-
-  if (user.role === "DIVISI") {
-    divisionsQuery = divisionsQuery.eq("id", safeDivId);
-  }
-
   let batchesQuery = supabase
     .from("expense_batches")
     .select(
@@ -66,10 +57,10 @@ export default async function ExpensesPage() {
     batchesQuery = batchesQuery.eq("division_id", safeDivId);
   }
 
-  const [txRes, divisionsRes, legacyRabUsageRes, batchesRes, batchItemsUsageRes, accountsRes] =
+  const [txRes, allDivisions, legacyRabUsageRes, batchesRes, batchItemsUsageRes, accountsRes] =
     await Promise.all([
       txQuery,
-      user.role === "DANUS" ? Promise.resolve({ data: [], error: null }) : divisionsQuery,
+      user.role === "DANUS" ? Promise.resolve([]) : getCachedDivisions(),
       user.role === "DANUS"
         ? Promise.resolve({ data: [], error: null })
         : (() => {
@@ -135,7 +126,13 @@ export default async function ExpensesPage() {
     }
   }
 
-  const rabSummaries: DivisionRabSummary[] = (divisionsRes.data ?? []).map((d) => {
+  const scopedActiveDivisions = allDivisions.filter((d) => {
+    if (!d.is_active) return false;
+    if (user.role === "DIVISI") return d.id === safeDivId;
+    return true;
+  });
+
+  const rabSummaries: DivisionRabSummary[] = scopedActiveDivisions.map((d) => {
     const budget = Number(d.rab_budget ?? 0);
     const usedApproved = approvedMap.get(d.id) ?? 0;
     const usedPending = pendingMap.get(d.id) ?? 0;

@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/reference-cache";
 import { z } from "zod";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { DANUS_DAY_LABELS } from "@/lib/danus-constants";
@@ -57,6 +58,7 @@ export async function publicSelectDanusDayAction(
     ? DANUS_DAY_LABELS[result.danus_day]
     : DANUS_DAY_LABELS[parsed.data.dayOfWeek];
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/danus/plotting");
   revalidatePath("/danus");
 

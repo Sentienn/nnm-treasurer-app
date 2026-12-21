@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useDeferredValue, useMemo, useState } from "react";
 import {
   PlusCircle,
   Ban,
@@ -22,6 +22,7 @@ import {
 import { getEffectiveFeeNominal, getMemberPaidAmount } from "@/lib/fees";
 import { compressReceiptImage } from "@/lib/image-compression";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
+import { MemberSearchSelect } from "@/components/MemberSearchSelect";
 import type {
   ActionResult,
   CashAccountRow,
@@ -208,8 +209,10 @@ export function CashManager({
     ? cashAccountId
     : eligibleAccounts[0]?.id ?? "";
 
+  const deferredSearch = useDeferredValue(search);
+
   const filteredMembers = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return members.filter((m) => {
       if (divisionFilter !== "ALL" && m.division_id !== divisionFilter) return false;
       if (q) {
@@ -221,10 +224,10 @@ export function CashManager({
       }
       return true;
     });
-  }, [members, divisionFilter, search]);
+  }, [members, divisionFilter, deferredSearch]);
 
   const filteredPayments = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return payments.filter((p) => {
       if (divisionFilter !== "ALL" && p.member?.division_id !== divisionFilter) return false;
       if (q) {
@@ -236,7 +239,7 @@ export function CashManager({
       }
       return true;
     });
-  }, [payments, divisionFilter, search]);
+  }, [payments, divisionFilter, deferredSearch]);
 
   function togglePeriod(month: number) {
     setSelectedPeriods((prev) =>
@@ -422,23 +425,16 @@ export function CashManager({
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Anggota Aktif *
               </label>
-              <select
-                required
+              <MemberSearchSelect
+                members={members}
                 value={selectedMemberId}
-                onChange={(e) => {
-                  setSelectedMemberId(e.target.value);
+                required
+                onChange={(memberId) => {
+                  setSelectedMemberId(memberId);
                   setSelectedPeriods([]);
                   setMultiResult(null);
                 }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              >
-                {members.length === 0 && <option value="">Belum ada anggota aktif</option>}
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.full_name} ({m.nim}) — {m.division?.name ?? "-"}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             <div>
@@ -708,23 +704,16 @@ export function CashManager({
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Anggota Aktif *
               </label>
-              <select
+              <MemberSearchSelect
                 name="memberId"
-                required
+                members={members}
                 value={selectedMemberId}
-                onChange={(e) => {
-                  setSelectedMemberId(e.target.value);
+                required
+                onChange={(memberId) => {
+                  setSelectedMemberId(memberId);
                   setAmountInput("");
                 }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              >
-                {members.length === 0 && <option value="">Belum ada anggota aktif</option>}
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.full_name} ({m.nim}) — {m.division?.name ?? "-"}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             <div>
@@ -875,8 +864,19 @@ export function CashManager({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari anggota / NIM..."
-              className="w-full sm:w-52 rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-1.5 text-sm text-slate-900"
+              aria-label="Cari anggota di matriks atau riwayat kas"
+              className="w-full sm:w-56 rounded-xl border border-slate-200 bg-white pl-9 pr-8 py-1.5 text-sm text-slate-900"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="Hapus pencarian"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {isInti && (
@@ -898,9 +898,127 @@ export function CashManager({
 
       {/* Matrix Table (Active Members Only) */}
       {matrixTab !== "HISTORY" ? (
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-xs">
+        <>
+          {/* Mobile Card View (< md) */}
+          <div className="block md:hidden space-y-3">
+            {filteredMembers.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                Tidak ada anggota aktif yang sesuai filter.
+              </div>
+            ) : (
+              filteredMembers.map((member) => {
+                const memberDivKas =
+                  divisionKasMap.get(member.division_id) ?? settings.kasDivisiNominal;
+                const expectedSeragam = getEffectiveFeeNominal(
+                  waivers,
+                  member.id,
+                  "SERAGAM",
+                  1,
+                  settings
+                );
+                const paidSeragam = getMemberPaidAmount(payments, member.id, "SERAGAM");
+                const seragamDone = paidSeragam >= expectedSeragam && expectedSeragam > 0;
+
+                return (
+                  <div
+                    key={member.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-slate-900 truncate">
+                          {member.full_name}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          <span className="font-mono">{member.nim}</span> ·{" "}
+                          {member.division?.name ?? "-"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMemberId(member.id);
+                          setFeeType(matrixTab);
+                          setSelectedPeriods([]);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="shrink-0 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white active:scale-95 transition"
+                      >
+                        Bayar
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {months.map((m) => {
+                        const expected = getEffectiveFeeNominal(
+                          waivers,
+                          member.id,
+                          matrixTab,
+                          m,
+                          settings,
+                          matrixTab === "KAS_DIVISI" ? memberDivKas : undefined
+                        );
+                        const paid = getMemberPaidAmount(payments, member.id, matrixTab, m);
+                        const isPaid = paid >= expected && expected > 0;
+                        const isPartial = paid > 0 && paid < expected;
+                        const isFree = expected === 0;
+
+                        return (
+                          <div
+                            key={m}
+                            className={`rounded-lg border px-2 py-1.5 text-center ${
+                              isFree
+                                ? "border-slate-200 bg-slate-50 text-slate-500"
+                                : isPaid
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                  : isPartial
+                                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                                    : "border-rose-200 bg-rose-50/70 text-rose-700"
+                            }`}
+                          >
+                            <p className="text-[10px] font-semibold">Bln {m}</p>
+                            <p className="text-[10px] font-bold">
+                              {isFree
+                                ? "Rp 0"
+                                : isPaid
+                                  ? "PAID"
+                                  : isPartial
+                                    ? `${Math.round((paid / expected) * 100)}%`
+                                    : "UNPAID"}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs">
+                      <span className="text-slate-500">Status Seragam</span>
+                      {expectedSeragam === 0 ? (
+                        <span className="text-slate-400 font-medium">Rp 0</span>
+                      ) : seragamDone ? (
+                        <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          Lunas
+                        </span>
+                      ) : paidSeragam > 0 ? (
+                        <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 font-mono">
+                          {formatRupiah(paidSeragam)}
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                          Belum
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Table View (>= md) */}
+          <div className="hidden md:block rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
               <thead className="bg-slate-50">
                 <tr>
                   <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-left font-bold text-slate-700 min-w-[170px]">
@@ -1020,6 +1138,7 @@ export function CashManager({
             </table>
           </div>
         </div>
+        </>
       ) : (
         /* Payment History List */
         <div className="space-y-2.5">

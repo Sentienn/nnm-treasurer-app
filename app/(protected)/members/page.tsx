@@ -2,6 +2,7 @@ import { UserCheck } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { getCachedDivisions, getCachedMembers } from "@/lib/reference-cache";
 import { MembersManager } from "@/components/MembersManager";
 import type {
   DivisionRow,
@@ -17,92 +18,83 @@ export default async function MembersPage() {
   const user = await requireAuth(["INTI", "DIVISI"]);
   const supabase = getSupabaseAdmin();
 
-  let membersQuery = supabase
-    .from("members")
+  const IMPOSSIBLE_UUID = "00000000-0000-0000-0000-000000000000";
+
+  let waiversQuery = supabase
+    .from("member_waivers")
     .select(
-      "id, full_name, nim, division_id, status, exited_at, created_at, division:divisions(id, name)"
+      "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at, member:members!inner(division_id)"
     )
-    .order("status", { ascending: true })
-    .order("full_name", { ascending: true });
+    .order("effective_from_month", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  let finesQuery = supabase
+    .from("fines_and_settlements")
+    .select(
+      "id, member_id, type, reference_id, original_amount, adjusted_amount, paid_amount, status, notes, created_by, created_at, member:members!inner(division_id)"
+    )
+    .order("created_at", { ascending: false });
 
   if (user.role === "DIVISI") {
     if (user.divisionId) {
-      membersQuery = membersQuery.eq("division_id", user.divisionId);
+      waiversQuery = waiversQuery.eq("member.division_id", user.divisionId);
+      finesQuery = finesQuery.eq("member.division_id", user.divisionId);
     } else {
-      membersQuery = membersQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+      waiversQuery = waiversQuery.eq("id", IMPOSSIBLE_UUID);
+      finesQuery = finesQuery.eq("id", IMPOSSIBLE_UUID);
     }
   }
 
-  const [membersRes, divisionsRes, settings] = await Promise.all([
-    membersQuery,
-    supabase
-      .from("divisions")
-      .select("id, name, rab_budget, kas_divisi_nominal, is_active, created_at")
-      .order("name", { ascending: true }),
-    getFeeSettingsConfig(),
-  ]);
-
-  const members: MemberRow[] = (membersRes.data ?? []).map((row) => ({
-    ...row,
-    division: Array.isArray(row.division) ? row.division[0] ?? null : row.division ?? null,
-  }));
-
-  const memberIds = members.map((m) => m.id);
-
-  let waivers: MemberWaiverRow[] = [];
-  let payments: MemberPaymentRow[] = [];
-  let fines: FineAndSettlementRow[] = [];
-
-  if (memberIds.length > 0) {
-    const [waiversRes, paymentsRes, finesRes] = await Promise.all([
-      supabase
-        .from("member_waivers")
-        .select(
-          "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at"
-        )
-        .in("member_id", memberIds)
-        .order("effective_from_month", { ascending: false })
-        .order("created_at", { ascending: false }),
+  const [allMembers, divisions, settings, waiversRes, paymentsRes, finesRes] =
+    await Promise.all([
+      getCachedMembers(),
+      getCachedDivisions(),
+      getFeeSettingsConfig(),
+      waiversQuery,
       user.role === "INTI"
         ? supabase
             .from("member_payments")
             .select(
               "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at"
             )
-            .in("member_id", memberIds)
             .neq("status", "VOIDED")
         : Promise.resolve({ data: [] }),
-      supabase
-        .from("fines_and_settlements")
-        .select(
-          "id, member_id, type, reference_id, original_amount, adjusted_amount, paid_amount, status, notes, created_by, created_at"
-        )
-        .in("member_id", memberIds)
-        .order("created_at", { ascending: false }),
+      finesQuery,
     ]);
 
-    waivers = (waiversRes.data ?? []).map((w) => ({
-      ...w,
-      reduced_amount: Number(w.reduced_amount ?? 0),
-    }));
+  const members: MemberRow[] =
+    user.role === "DIVISI"
+      ? allMembers.filter((m) => Boolean(user.divisionId && m.division_id === user.divisionId))
+      : allMembers;
 
-    payments = (paymentsRes.data ?? []).map((p) => ({
-      ...p,
-      amount: Number(p.amount ?? 0),
-    }));
+  const waivers: MemberWaiverRow[] = (waiversRes.data ?? []).map((w) => ({
+    id: w.id,
+    member_id: w.member_id,
+    fee_type: w.fee_type,
+    reduced_amount: Number(w.reduced_amount ?? 0),
+    effective_from_month: w.effective_from_month,
+    reason: w.reason,
+    created_by: w.created_by,
+    created_at: w.created_at,
+  }));
 
-    fines = (finesRes.data ?? []).map((f) => ({
-      ...f,
-      original_amount: Number(f.original_amount ?? 0),
-      adjusted_amount: Number(f.adjusted_amount ?? 0),
-      paid_amount: Number(f.paid_amount ?? 0),
-    }));
-  }
+  const payments: MemberPaymentRow[] = (paymentsRes.data ?? []).map((p) => ({
+    ...p,
+    amount: Number(p.amount ?? 0),
+  }));
 
-  const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
-    ...d,
-    rab_budget: Number(d.rab_budget ?? 0),
-    kas_divisi_nominal: Number(d.kas_divisi_nominal ?? 0),
+  const fines: FineAndSettlementRow[] = (finesRes.data ?? []).map((f) => ({
+    id: f.id,
+    member_id: f.member_id,
+    type: f.type,
+    reference_id: f.reference_id,
+    original_amount: Number(f.original_amount ?? 0),
+    adjusted_amount: Number(f.adjusted_amount ?? 0),
+    paid_amount: Number(f.paid_amount ?? 0),
+    status: f.status,
+    notes: f.notes,
+    created_by: f.created_by,
+    created_at: f.created_at,
   }));
 
   return (
@@ -121,9 +113,9 @@ export default async function MembersPage() {
         </div>
       </div>
 
-      {membersRes.error && (
+      {finesRes.error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          Gagal memuat data anggota: {membersRes.error.message}
+          Gagal memuat data anggota: {finesRes.error.message}
         </div>
       )}
 

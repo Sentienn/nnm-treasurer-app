@@ -2,6 +2,7 @@ import { ArrowLeftRight } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { getCachedDivisions } from "@/lib/reference-cache";
 import { SettlementsManager } from "@/components/SettlementsManager";
 import type {
   CashAccountRow,
@@ -53,21 +54,27 @@ export default async function SettlementsPage() {
     divisiAccRes,
     danusAccRes,
     intiAccRes,
-    divisionsRes,
+    allDivisions,
     settings,
     externalIncomesRes,
   ] = await Promise.all([
     batchesQuery,
     user.role === "DANUS"
       ? Promise.resolve({ data: [], error: null })
-      : supabase
-          .from("member_payments")
-          .select(
-            "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
-          )
-          .eq("status", "COLLECTED_DIVISI")
-          .is("settlement_batch_id", null)
-          .order("created_at", { ascending: true }),
+      : (() => {
+          let q = supabase
+            .from("member_payments")
+            .select(
+              "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, division:divisions(id, name))"
+            )
+            .eq("status", "COLLECTED_DIVISI")
+            .is("settlement_batch_id", null)
+            .order("created_at", { ascending: true });
+          if (user.role === "DIVISI") {
+            q = q.eq("member.division_id", user.divisionId ?? "00000000-0000-0000-0000-000000000000");
+          }
+          return q;
+        })(),
     user.role === "DANUS" ? Promise.resolve({ data: [], error: null }) : divisiAccountsQuery,
     user.role === "DIVISI"
       ? Promise.resolve({ data: [], error: null })
@@ -87,11 +94,7 @@ export default async function SettlementsPage() {
       .eq("wallet_group", "INTI_WALLET")
       .eq("is_active", true)
       .order("name", { ascending: true }),
-    supabase
-      .from("divisions")
-      .select("id, name, rab_budget, is_active, created_at")
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
+    getCachedDivisions(),
     getFeeSettingsConfig(),
     user.role === "DANUS"
       ? Promise.resolve({ data: [], error: null })
@@ -188,10 +191,7 @@ export default async function SettlementsPage() {
     current_balance: Number(a.current_balance ?? 0),
   }));
 
-  const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
-    ...d,
-    rab_budget: Number(d.rab_budget ?? 0),
-  }));
+  const divisions: DivisionRow[] = allDivisions.filter((d) => d.is_active);
 
   const externalIncomes: ExternalIncomeRow[] = (externalIncomesRes.data ?? []).map((row) => ({
     ...row,

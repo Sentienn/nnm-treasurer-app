@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { SignJWT, jwtVerify } from "jose";
@@ -81,8 +82,9 @@ export async function clearSessionCookie(): Promise<void> {
 /**
  * Verifies the JWT cookie AND checks live DB state (is_active = true & pin_version match)
  * so revoked sessions / reset PINs die immediately.
+ * Memoized per server request with React.cache() to avoid duplicate DB lookups between layout and page.
  */
-export async function getSession(): Promise<SessionUser | null> {
+export const getSession = cache(async (): Promise<SessionUser | null> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) {
@@ -120,7 +122,7 @@ export async function getSession(): Promise<SessionUser | null> {
     divisionName: divisionObj?.name ?? null,
     pinVersion: user.pin_version,
   };
-}
+});
 
 /**
  * Guard for Server Components.

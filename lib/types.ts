@@ -97,6 +97,12 @@ export type FineType = "DANUS_LATE" | "DANUS_DEBT" | "MANUAL_FINE" | "EXIT_SETTL
 
 export type FineStatus = "UNPAID" | "PARTIAL" | "PAID" | "WRITTEN_OFF" | "VOIDED";
 
+export type FineTargetType = "MEMBER" | "DIVISION";
+
+export type FineFundDestination = "INTI" | "DIVISION_INTERNAL";
+
+export type FineApprovalStatus = "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
+
 export interface FeeSettingsConfig {
   kasPlenoNominal: number;
   kasDivisiNominal: number;
@@ -130,8 +136,13 @@ export interface MemberWaiverRow {
 
 export interface FineAndSettlementRow {
   id: string;
-  member_id: string;
+  member_id: string | null;
   type: FineType;
+  target_type?: FineTargetType;
+  issuer_division_id?: string | null;
+  target_division_id?: string | null;
+  fund_destination?: FineFundDestination;
+  approval_status?: FineApprovalStatus;
   reference_id: string | null;
   danus_session_id?: string | null;
   payment_method?: PaymentMethod | null;
@@ -141,6 +152,11 @@ export interface FineAndSettlementRow {
   paid_amount: number;
   status: FineStatus;
   notes: string | null;
+  reason?: string | null;
+  evidence_url?: string | null;
+  review_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
   created_by: string | null;
   created_at: string;
 }
@@ -328,7 +344,10 @@ export interface FineWithMemberRow extends FineAndSettlementRow {
     status: MemberStatus;
     division?: { id: string; name: string } | null;
   } | null;
+  issuer_division?: { id: string; name: string } | null;
+  target_division?: { id: string; name: string } | null;
   creator?: { id: string; full_name: string } | null;
+  reviewer?: { id: string; full_name: string } | null;
   danus_session?: { id: string; title: string; session_date: string } | null;
   cash_account?: { id: string; name: string; wallet_group: WalletGroup } | null;
 }

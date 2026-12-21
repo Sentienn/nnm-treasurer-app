@@ -1,31 +1,33 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import {
-  Download,
-  Printer,
-  Landmark,
+  ArrowDownLeft,
+  ArrowUpDown,
+  ArrowUpRight,
   Building2,
+  Clock,
+  Download,
+  Info,
+  Landmark,
+  Printer,
   ShoppingBag,
+  Wallet,
 } from "lucide-react";
 import { downloadCsvFile } from "@/lib/csv";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
+import {
+  formatMonthKeyLabel,
+  type CashflowEntry,
+  type ReportBalanceSummary,
+  type ReportFineScope,
+} from "@/lib/reports-calculator";
 import type {
   CashAccountRow,
   DivisionRabSummary,
   UserRole,
   WalletGroup,
 } from "@/lib/types";
-
-export interface LedgerReportRow {
-  id: string;
-  dateIso: string;
-  category: string;
-  description: string;
-  accountFlow: string;
-  amount: number;
-  flow: "IN" | "OUT" | "TRANSFER";
-  status: string;
-}
 
 export interface SettlementReportRow {
   id: string;
@@ -75,6 +77,8 @@ export interface FineReportRow {
   nim: string;
   divisionName: string;
   type: string;
+  /** Prepared for Prompt 3B: distinguishes central vs division-internal fines */
+  scope: ReportFineScope;
   originalAmount: number;
   adjustedAmount: number;
   paidAmount: number;
@@ -90,7 +94,9 @@ interface ReportsDashboardProps {
   periodMonths: number;
   visibleGroups: WalletGroup[];
   cashAccounts: CashAccountRow[];
-  ledgerRows: LedgerReportRow[];
+  balanceSummary: ReportBalanceSummary;
+  cashflowEntries: CashflowEntry[];
+  divisionFilterOptions: Array<{ id: string; name: string }>;
   settlementRows: SettlementReportRow[];
   memberDuesRows: MemberDuesReportRow[];
   danusSessionRows: DanusSessionReportRow[];
@@ -128,7 +134,9 @@ export function ReportsDashboard({
   periodMonths,
   visibleGroups,
   cashAccounts,
-  ledgerRows,
+  balanceSummary,
+  cashflowEntries,
+  divisionFilterOptions,
   settlementRows,
   memberDuesRows,
   danusSessionRows,
@@ -141,6 +149,54 @@ export function ReportsDashboard({
       ? `divisi-${divisionName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
       : userRole.toLowerCase();
 
+  // Chronological Cashflow Filters (client-side, instant)
+  const [monthFilter, setMonthFilter] = useState<string>("ALL");
+  const [flowFilter, setFlowFilter] = useState<"ALL" | "IN" | "OUT">("ALL");
+  const [divisionFilter, setDivisionFilter] = useState<string>("ALL");
+  const [sortOrder, setSortOrder] = useState<"DESC" | "ASC">("DESC");
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of cashflowEntries) {
+      if (row.monthKey) set.add(row.monthKey);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [cashflowEntries]);
+
+  const filteredCashflow = useMemo(() => {
+    const filtered = cashflowEntries.filter((row) => {
+      if (monthFilter !== "ALL" && row.monthKey !== monthFilter) return false;
+      if (flowFilter !== "ALL" && row.flow !== flowFilter) return false;
+      if (divisionFilter !== "ALL") {
+        if (divisionFilter === "__CENTRAL__") {
+          if (row.divisionId !== null) return false;
+        } else if (row.divisionId !== divisionFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (sortOrder === "ASC") {
+      return [...filtered].sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    }
+    return filtered;
+  }, [cashflowEntries, monthFilter, flowFilter, divisionFilter, sortOrder]);
+
+  const cashflowTotals = useMemo(() => {
+    let totalIn = 0;
+    let totalOut = 0;
+    for (const row of filteredCashflow) {
+      if (row.flow === "IN") totalIn += row.amount;
+      else totalOut += row.amount;
+    }
+    return {
+      totalIn,
+      totalOut,
+      net: totalIn - totalOut,
+    };
+  }, [filteredCashflow]);
+
   const totalDanusProfitSettled = settlementRows
     .filter((s) => s.sourceWallet === "DANUS_WALLET" && s.status === "APPROVED")
     .reduce((sum, s) => sum + s.netReceived, 0);
@@ -149,17 +205,30 @@ export function ReportsDashboard({
   const totalDanusReimbursed = danusSessionRows.reduce((sum, s) => sum + s.capitalReimbursed, 0);
   const totalDanusShortfall = danusSessionRows.reduce((sum, s) => sum + s.capitalShortfall, 0);
 
-  function exportLedgerCsv() {
+  const hasActiveCashflowFilter =
+    monthFilter !== "ALL" || flowFilter !== "ALL" || divisionFilter !== "ALL";
+
+  function exportCashflowCsv() {
     downloadCsvFile(
-      `buku-kas-${scopeSlug}-${dateStamp}.csv`,
-      ["Tanggal (WIB)", "Kategori", "Keterangan", "Alur Akun", "Arus", "Nominal (Rp)", "Status"],
-      ledgerRows.map((r) => [
+      `mutasi-arus-kas-${scopeSlug}-${dateStamp}.csv`,
+      [
+        "Tanggal (WIB)",
+        "Arus",
+        "Kategori",
+        "Divisi / Sumber",
+        "Keterangan",
+        "Alur Akun",
+        "Nominal (Rp)",
+        "Status",
+      ],
+      filteredCashflow.map((r) => [
         formatWibDateTime(r.dateIso),
-        r.category,
+        r.flow === "IN" ? "CASH IN" : "CASH OUT",
+        r.categoryLabel,
+        r.divisionName,
         r.description,
         r.accountFlow,
-        r.flow,
-        r.amount,
+        r.flow === "IN" ? r.amount : -r.amount,
         r.status,
       ])
     );
@@ -314,35 +383,174 @@ export function ReportsDashboard({
   return (
     <div className="space-y-6">
       {/* Top Action Bar (hidden when printing) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm no-print">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm no-print print:hidden">
         <div className="text-xs text-slate-600">
-          Gunakan tombol <strong>Unduh CSV</strong> di setiap tabel (format UTF-8 BOM untuk Excel
-          Windows) atau cetak seluruh laporan menjadi PDF.
+          Gunakan filter arus kas &amp; tombol <strong>Unduh CSV</strong> (UTF-8 BOM untuk Excel)
+          atau cetak laporan ke PDF.
         </div>
         <button
           type="button"
           onClick={() => window.print()}
-          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition"
+          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition cursor-pointer"
         >
           <Printer className="h-4 w-4" />
           Cetak / Simpan PDF
         </button>
       </div>
 
-      {/* 1. Posisi Saldo Dompet Terpisah (DILARANG menggabungkan ketiga dompet) */}
+      {/* 1. RINGKASAN PEMISAHAN SALDO UTAMA */}
+      {userRole === "INTI" && (
+        <section className="space-y-3 print-break-inside-avoid">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              1. Ringkasan Pemisahan Saldo Utama
+            </h2>
+            <p className="text-xs text-slate-600">
+              Memisahkan uang riil yang sudah siap pakai di pusat dengan dana yang masih tertahan di
+              Bendahara Divisi (belum disetor / belum disetujui Inti).
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {/* Kartu 1: Saldo Likuid Pusat */}
+            <div className="rounded-2xl border-2 border-indigo-200 bg-white p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                  SIAP PAKAI · INTI_WALLET
+                </span>
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+                  <Landmark className="h-4 w-4" />
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-600">
+                  Saldo Likuid Pusat (cash_accounts)
+                </p>
+                <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-slate-900">
+                  {formatRupiah(balanceSummary.liquidCenterBalance)}
+                </p>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500 border-t border-slate-100 pt-2.5">
+                Uang riil yang sudah benar-benar masuk di rekening/kas Bendahara Inti (sudah
+                dikurangi seluruh pengeluaran RAB &amp; reimburse yang disetujui).
+              </p>
+            </div>
+
+            {/* Kartu 2: Dana Tertahan di Divisi */}
+            <div className="rounded-2xl border-2 border-amber-200 bg-white p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                  BELUM MASUK PUSAT · /settlements
+                </span>
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                  <Clock className="h-4 w-4" />
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-600">Dana Tertahan di Divisi</p>
+                <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-amber-900">
+                  {formatRupiah(balanceSummary.heldAtDivisionsBalance)}
+                </p>
+              </div>
+              <div className="space-y-1 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Belum dibuat batch setoran:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {formatRupiah(balanceSummary.heldUnbatchedDivisi)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Menunggu approve INTI:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {formatRupiah(balanceSummary.heldPendingApprovalInti)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Kartu 3: Total Kas Tercatat */}
+            <div className="rounded-2xl border-2 border-slate-300 bg-white p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-800">
+                  LIKUID + TERTAHAN DIVISI
+                </span>
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                  <Wallet className="h-4 w-4" />
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-600">Total Kas Tercatat</p>
+                <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-slate-900">
+                  {formatRupiah(balanceSummary.recordedTotalBalance)}
+                </p>
+              </div>
+              <div className="flex items-start gap-1.5 border-t border-slate-100 pt-2.5 text-[11px] leading-relaxed text-slate-600">
+                <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+                <span>
+                  Dana tertahan di divisi <strong>belum bisa dipakai</strong> sebelum disetor dan
+                  disetujui (APPROVED) oleh Bendahara Inti. Tidak termasuk{" "}
+                  <code>DANUS_WALLET</code>.
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Ringkasan Saldo Khusus DIVISI */}
+      {userRole === "DIVISI" && (
+        <section className="space-y-3 print-break-inside-avoid">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              1. Ringkasan Dana Divisi {divisionName ?? ""}
+            </h2>
+            <p className="text-xs text-slate-600">
+              Posisi dana yang masih tertahan di divisi Anda dan belum masuk ke rekening pusat Inti.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-semibold text-slate-600">Belum Disetor (COLLECTED)</p>
+              <p className="mt-1 font-mono text-xl font-bold text-amber-900">
+                {formatRupiah(balanceSummary.heldUnbatchedDivisi)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">Siap diajukan di /settlements</p>
+            </div>
+            <div className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-semibold text-slate-600">Menunggu Approve INTI</p>
+              <p className="mt-1 font-mono text-xl font-bold text-indigo-900">
+                {formatRupiah(balanceSummary.heldPendingApprovalInti)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Batch setoran / pemasukan eksternal PENDING
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-semibold text-slate-600">Saldo Akun DIVISI_WALLET</p>
+              <p className="mt-1 font-mono text-xl font-bold text-emerald-900">
+                {formatRupiah(balanceSummary.divisiWalletAccountBalance)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">Posisi saldo aktif di kas divisi</p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Rincian Akun Kas per Dompet (Terpisah: INTI, DIVISI, DANUS) */}
       <section className="space-y-3 print-break-inside-avoid">
         <div>
-          <h2 className="text-base font-bold text-slate-900">
+          <h2 className="text-sm font-bold text-slate-900">
             {userRole === "INTI"
-              ? "1. Posisi Saldo 3 Dompet (Terpisah)"
+              ? "Rincian Akun per Dompet (INTI · DIVISI · DANUS Terpisah)"
               : userRole === "DIVISI"
-                ? `1. Posisi Saldo Dompet Divisi ${divisionName ?? ""}`
+                ? `Rincian Akun Kas Divisi ${divisionName ?? ""}`
                 : "1. Posisi Saldo Dompet Danus (DANUS_WALLET)"}
           </h2>
           {userRole === "INTI" && (
             <p className="text-xs text-slate-500">
-              Sesuai prinsip integritas akuntansi, saldo INTI_WALLET, DIVISI_WALLET, dan
-              DANUS_WALLET ditampilkan terpisah tanpa total gabungan.
+              Sesuai aturan integritas akuntansi, saldo akun <code>INTI_WALLET</code>,{" "}
+              <code>DIVISI_WALLET</code>, dan <code>DANUS_WALLET</code> ditampilkan terpisah per
+              dompet.
             </p>
           )}
         </div>
@@ -382,10 +590,7 @@ export function ReportsDashboard({
                     <p className="text-xs italic text-slate-400">Belum ada akun kas aktif.</p>
                   ) : (
                     groupAccs.map((a) => (
-                      <div
-                        key={a.id}
-                        className="flex items-center justify-between gap-2 text-xs"
-                      >
+                      <div key={a.id} className="flex items-center justify-between gap-2 text-xs">
                         <span className="truncate text-slate-600">
                           {a.name}
                           {a.division?.name ? ` (${a.division.name})` : ""}
@@ -403,85 +608,200 @@ export function ReportsDashboard({
         </div>
       </section>
 
-      {/* 2. Buku Kas Umum (INTI) / Arus Kas Divisi (DIVISI) */}
-      {(userRole === "INTI" || userRole === "DIVISI") && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
-                {userRole === "INTI"
-                  ? "2. Buku Kas Umum (Transaksi & Setoran Disetujui)"
-                  : `2. Arus Kas Dompet Divisi ${divisionName ?? ""}`}
-              </h2>
-              <p className="text-xs text-slate-500">
-                Menampilkan {ledgerRows.length} baris transaksi terbaru.
-              </p>
-            </div>
+      {/* 2. TABEL MUTASI ARUS KAS KRONOLOGIS (CASH IN / CASH OUT) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              {userRole === "INTI"
+                ? "2. Mutasi Arus Kas Kronologis (Cash In / Cash Out)"
+                : userRole === "DIVISI"
+                  ? `2. Mutasi Arus Kas Divisi ${divisionName ?? ""}`
+                  : "2. Mutasi Setoran Profit Danus (Cash In)"}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {userRole === "INTI"
+                ? "Sumber transaksi riil sah (Iuran terverifikasi, Pemasukan Eksternal, Profit Danus, Denda PAID, RAB/Reimburse disetujui) — bebas double counting dengan /settlements."
+                : `Menampilkan ${filteredCashflow.length} mutasi arus kas terurut kronologis.`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 no-print print:hidden">
             <button
               type="button"
-              onClick={exportLedgerCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              onClick={() => setSortOrder((prev) => (prev === "DESC" ? "ASC" : "DESC"))}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5" />
+              {sortOrder === "DESC" ? "Terbaru di Atas" : "Terlama di Atas"}
+            </button>
+            <button
+              type="button"
+              onClick={exportCashflowCsv}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
             </button>
           </div>
+        </div>
 
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+        {/* Filter Bar (hidden on print) */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 no-print print:hidden">
+          <select
+            aria-label="Filter Bulan atau Periode"
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            <option value="ALL">Semua Bulan / Periode</option>
+            {availableMonths.map((mk) => (
+              <option key={mk} value={mk}>
+                {formatMonthKeyLabel(mk)} ({mk})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter Jenis Arus Kas"
+            value={flowFilter}
+            onChange={(e) => setFlowFilter(e.target.value as "ALL" | "IN" | "OUT")}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            <option value="ALL">Semua Jenis Arus</option>
+            <option value="IN">Cash In (Pemasukan)</option>
+            <option value="OUT">Cash Out (Pengeluaran)</option>
+          </select>
+
+          {userRole === "INTI" && (
+            <select
+              aria-label="Filter Divisi"
+              value={divisionFilter}
+              onChange={(e) => setDivisionFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:bg-white focus:outline-none"
+            >
+              <option value="ALL">Semua Divisi &amp; Pusat</option>
+              <option value="__CENTRAL__">Pusat (Inti / Danus)</option>
+              {divisionFilterOptions.map((d) => (
+                <option key={d.id} value={d.id}>
+                  Divisi {d.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {hasActiveCashflowFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setMonthFilter("ALL");
+                setFlowFilter("ALL");
+                setDivisionFilter("ALL");
+              }}
+              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+            >
+              Reset Filter
+            </button>
+          )}
+        </div>
+
+        {/* Summary Strip for Active Filter */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+          <div className="flex items-center justify-between sm:block">
+            <span className="text-slate-600 flex items-center gap-1">
+              <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
+              Total Cash In ({filteredCashflow.filter((r) => r.flow === "IN").length} trx)
+            </span>
+            <p className="font-mono text-sm font-bold text-emerald-700 sm:mt-0.5">
+              +{formatRupiah(cashflowTotals.totalIn)}
+            </p>
+          </div>
+          <div className="flex items-center justify-between sm:block">
+            <span className="text-slate-600 flex items-center gap-1">
+              <ArrowUpRight className="h-3.5 w-3.5 text-rose-600" />
+              Total Cash Out ({filteredCashflow.filter((r) => r.flow === "OUT").length} trx)
+            </span>
+            <p className="font-mono text-sm font-bold text-rose-700 sm:mt-0.5">
+              -{formatRupiah(cashflowTotals.totalOut)}
+            </p>
+          </div>
+          <div className="flex items-center justify-between sm:block">
+            <span className="text-slate-600">Arus Kas Bersih (Net)</span>
+            <p
+              className={`font-mono text-sm font-bold sm:mt-0.5 ${
+                cashflowTotals.net >= 0 ? "text-slate-900" : "text-rose-700"
+              }`}
+            >
+              {cashflowTotals.net >= 0 ? "+" : "-"}
+              {formatRupiah(Math.abs(cashflowTotals.net))}
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-xs">
+            <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
+              <tr>
+                <th className="px-3 py-2.5">Waktu (WIB)</th>
+                <th className="px-3 py-2.5">Arus</th>
+                <th className="px-3 py-2.5">Kategori</th>
+                <th className="px-3 py-2.5">Divisi / Sumber</th>
+                <th className="px-3 py-2.5">Keterangan</th>
+                <th className="px-3 py-2.5">Akun</th>
+                <th className="px-3 py-2.5 text-right">Nominal</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredCashflow.length === 0 ? (
                 <tr>
-                  <th className="px-3 py-2">Waktu (WIB)</th>
-                  <th className="px-3 py-2">Kategori</th>
-                  <th className="px-3 py-2">Keterangan</th>
-                  <th className="px-3 py-2">Akun</th>
-                  <th className="px-3 py-2 text-right">Nominal</th>
-                  <th className="px-3 py-2">Status</th>
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
+                    Tidak ada mutasi arus kas yang sesuai dengan filter.
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {ledgerRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
-                      Belum ada catatan arus kas.
+              ) : (
+                filteredCashflow.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-600">
+                      {formatWibDateTime(row.dateIso)}
                     </td>
-                  </tr>
-                ) : (
-                  ledgerRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/70">
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-500">
-                        {formatWibDateTime(row.dateIso)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 font-medium text-slate-800">
-                        {row.category}
-                      </td>
-                      <td className="px-3 py-2 text-slate-700">{row.description}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-500">
-                        {row.accountFlow}
-                      </td>
-                      <td
-                        className={`whitespace-nowrap px-3 py-2 text-right font-mono font-semibold ${
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           row.flow === "IN"
-                            ? "text-emerald-700"
-                            : row.flow === "OUT"
-                              ? "text-rose-700"
-                              : "text-indigo-700"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-800"
                         }`}
                       >
-                        {row.flow === "IN" ? "+" : row.flow === "OUT" ? "-" : ""}
-                        {formatRupiah(row.amount)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-600">{row.status}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+                        {row.flow === "IN" ? "CASH IN" : "CASH OUT"}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-800">
+                      {row.categoryLabel}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-600">
+                      {row.divisionName}
+                    </td>
+                    <td className="px-3 py-2 text-slate-800">{row.description}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-600">
+                      {row.accountFlow}
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${
+                        row.flow === "IN" ? "text-emerald-700" : "text-rose-700"
+                      }`}
+                    >
+                      {row.flow === "IN" ? "+" : "-"}
+                      {formatRupiah(row.amount)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-      {/* 3. Rekap Iuran Anggota 7 Bulan (INTI & DIVISI) */}
+      {/* 3. Rekap Iuran Anggota (INTI & DIVISI) */}
       {(userRole === "INTI" || userRole === "DIVISI") && (
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -497,7 +817,7 @@ export function ReportsDashboard({
             <button
               type="button"
               onClick={exportMemberDuesCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print print:hidden cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
@@ -506,7 +826,7 @@ export function ReportsDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-3 py-2">Anggota</th>
                   <th className="px-3 py-2">Divisi</th>
@@ -531,7 +851,7 @@ export function ReportsDashboard({
                     <tr key={m.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2">
                         <p className="font-semibold text-slate-900">{m.fullName}</p>
-                        <p className="font-mono text-[11px] text-slate-400">{m.nim}</p>
+                        <p className="font-mono text-[11px] text-slate-500">{m.nim}</p>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-slate-600">
                         {m.divisionName}
@@ -575,7 +895,7 @@ export function ReportsDashboard({
             <div>
               <h2 className="text-base font-bold text-slate-900">
                 {userRole === "DANUS"
-                  ? "2. Rekap Setoran Profit Danus ke Inti"
+                  ? "3. Rekap Setoran Profit Danus ke Inti"
                   : "4. Status Setoran Divisi ke Inti"}
               </h2>
               <p className="text-xs text-slate-500">
@@ -587,7 +907,7 @@ export function ReportsDashboard({
             <button
               type="button"
               onClick={exportSettlementsCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print print:hidden cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
@@ -596,7 +916,7 @@ export function ReportsDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-3 py-2">Waktu (WIB)</th>
                   <th className="px-3 py-2">Akun Asal &rarr; Tujuan</th>
@@ -617,7 +937,7 @@ export function ReportsDashboard({
                 ) : (
                   settlementRows.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50/70">
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-500">
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-600">
                         {formatWibDateTime(s.dateIso)}
                       </td>
                       <td className="px-3 py-2 text-slate-700">
@@ -651,9 +971,7 @@ export function ReportsDashboard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                {userRole === "INTI"
-                  ? "4. Rekap Sesi & Modal Danus"
-                  : "3. Rekap Seluruh Sesi Danus"}
+                4. Rekap Sesi &amp; Modal Danus
               </h2>
               <p className="text-xs text-slate-500">
                 Omzet Kotor: <strong className="font-mono">{formatRupiah(totalDanusGross)}</strong>{" "}
@@ -668,7 +986,7 @@ export function ReportsDashboard({
             <button
               type="button"
               onClick={exportDanusCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print print:hidden cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
@@ -677,7 +995,7 @@ export function ReportsDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-3 py-2">Sesi</th>
                   <th className="px-3 py-2">Status</th>
@@ -701,7 +1019,7 @@ export function ReportsDashboard({
                     <tr key={d.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2">
                         <p className="font-semibold text-slate-900">{d.title}</p>
-                        <p className="text-[11px] text-slate-400">{d.sessionDate}</p>
+                        <p className="text-[11px] text-slate-500">{d.sessionDate}</p>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700">
                         {d.status}
@@ -746,13 +1064,13 @@ export function ReportsDashboard({
                 <strong className="font-mono text-rose-700">
                   {formatRupiah(fineRows.reduce((sum, f) => sum + f.remainingAmount, 0))}
                 </strong>{" "}
-                ({fineRows.length} tagihan non-void).
+                ({fineRows.length} tagihan sah).
               </p>
             </div>
             <button
               type="button"
               onClick={exportFinesCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print print:hidden cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
@@ -761,7 +1079,7 @@ export function ReportsDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-3 py-2">Anggota</th>
                   <th className="px-3 py-2">Jenis</th>
@@ -784,7 +1102,7 @@ export function ReportsDashboard({
                     <tr key={f.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2">
                         <p className="font-semibold text-slate-900">{f.memberName}</p>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-[11px] text-slate-500">
                           {f.nim} · {f.divisionName}
                         </p>
                       </td>
@@ -803,7 +1121,7 @@ export function ReportsDashboard({
                       <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700">
                         {f.status}
                       </td>
-                      <td className="px-3 py-2 text-slate-500">{f.notes}</td>
+                      <td className="px-3 py-2 text-slate-600">{f.notes}</td>
                     </tr>
                   ))
                 )}
@@ -830,7 +1148,7 @@ export function ReportsDashboard({
             <button
               type="button"
               onClick={exportRabCsv}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 no-print print:hidden cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh CSV
@@ -839,7 +1157,7 @@ export function ReportsDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-600">
                 <tr>
                   <th className="px-3 py-2">Divisi</th>
                   <th className="px-3 py-2 text-right">Pagu RAB</th>

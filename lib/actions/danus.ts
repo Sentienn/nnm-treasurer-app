@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/reference-cache";
 import { z } from "zod";
 import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -513,6 +514,7 @@ export async function toggleDanusPlottingOpenAction(isOpen: boolean): Promise<Ac
       : "Menutup / mengunci halaman publik plotting jadwal Danus (/danus/plotting)",
   });
 
+  revalidateTag(CACHE_TAGS.SETTINGS, { expire: 0 });
   revalidatePath("/danus");
   revalidatePath("/danus/plotting");
 
@@ -574,6 +576,7 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     reason: "Pembaruan menu makanan rencana harian Danus (Senin–Jumat)",
   });
 
+  revalidateTag(CACHE_TAGS.DANUS_MENUS, { expire: 0 });
   revalidatePath("/danus");
   revalidatePath("/danus/plotting");
 
@@ -639,6 +642,7 @@ export async function saveDanusQuotasAction(formData: FormData): Promise<ActionR
     reason: `Pembaruan matriks kuota jadwal Danus (${rows.length} sel divisi × hari)`,
   });
 
+  revalidateTag(CACHE_TAGS.DANUS_QUOTAS, { expire: 0 });
   revalidatePath("/danus");
   revalidatePath("/danus/plotting");
 
@@ -701,6 +705,7 @@ export async function updateMemberDanusDayAction(
       : `Pengosongan jadwal Danus ${existing.full_name}`,
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/danus");
   revalidatePath("/danus/plotting");
 
@@ -721,16 +726,17 @@ export async function clearDanusPlottingAction(
     return { success: false, error: auth.error ?? "Akses ditolak." };
   }
 
-  if (confirmationPhrase.trim() !== "CLEAR JADWAL") {
+  const trimmedPhrase = confirmationPhrase.trim();
+  if (trimmedPhrase !== "HAPUS" && trimmedPhrase !== "CLEAR JADWAL") {
     return {
       success: false,
-      error: 'Ketik frasa konfirmasi "CLEAR JADWAL" secara persis.',
+      error: 'Ketik kata konfirmasi "HAPUS" secara persis untuk melanjutkan.',
     };
   }
 
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase.rpc("rpc_clear_danus_plotting", {
-    p_confirmation_phrase: confirmationPhrase.trim(),
+    p_confirmation_phrase: "CLEAR JADWAL",
     p_actor_id: auth.session.id,
   });
 
@@ -740,6 +746,7 @@ export async function clearDanusPlottingAction(
 
   const result = data as { affected_members_count?: number } | null;
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/danus");
   revalidatePath("/danus/plotting");
 

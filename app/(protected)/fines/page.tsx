@@ -2,10 +2,14 @@ import { Scale } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { getCachedDivisions, getCachedMembers } from "@/lib/reference-cache";
 import { FinesManager } from "@/components/FinesManager";
 import type {
   CashAccountRow,
   DivisionRow,
+  FineApprovalStatus,
+  FineFundDestination,
+  FineTargetType,
   FineWithMemberRow,
   MemberPaymentRow,
   MemberRow,
@@ -14,10 +18,13 @@ import type {
 
 export const dynamic = "force-dynamic";
 
+const IMPOSSIBLE_UUID = "00000000-0000-0000-0000-000000000000";
+
 export default async function FinesPage() {
   // Strictly follow AGENTS.md: role DANUS has NO access to /fines
   const user = await requireAuth(["INTI", "DIVISI"]);
   const supabase = getSupabaseAdmin();
+  const safeDivId = user.divisionId ?? IMPOSSIBLE_UUID;
 
   let accountsQuery = supabase
     .from("cash_accounts")
@@ -31,31 +38,20 @@ export default async function FinesPage() {
   if (user.role === "DIVISI") {
     accountsQuery = accountsQuery
       .eq("wallet_group", "DIVISI_WALLET")
-      .eq("division_id", user.divisionId ?? "00000000-0000-0000-0000-000000000000");
+      .eq("division_id", safeDivId);
   }
 
-  const [finesRes, membersRes, divisionsRes, accountsRes, settings, waiversRes, paymentsRes] =
+  const [finesRes, allMembers, allDivisions, accountsRes, settings, waiversRes, paymentsRes] =
     await Promise.all([
       supabase
         .from("fines_and_settlements")
         .select(
-          "id, member_id, type, reference_id, danus_session_id, payment_method, cash_account_id, original_amount, adjusted_amount, paid_amount, status, notes, created_by, created_at, member:members!inner(id, full_name, nim, division_id, status, division:divisions(id, name)), creator:users!fines_and_settlements_created_by_fkey(id, full_name), danus_session:danus_sessions(id, title, session_date), cash_account:cash_accounts(id, name, wallet_group)"
+          "id, member_id, type, target_type, issuer_division_id, target_division_id, fund_destination, approval_status, reference_id, danus_session_id, payment_method, cash_account_id, original_amount, adjusted_amount, paid_amount, status, notes, reason, evidence_url, review_note, reviewed_by, reviewed_at, created_by, created_at, member:members(id, full_name, nim, division_id, status, division:divisions(id, name)), issuer_division:divisions!fines_and_settlements_issuer_division_id_fkey(id, name), target_division:divisions!fines_and_settlements_target_division_id_fkey(id, name), creator:users!fines_and_settlements_created_by_fkey(id, full_name), reviewer:users!fines_and_settlements_reviewed_by_fkey(id, full_name), danus_session:danus_sessions(id, title, session_date), cash_account:cash_accounts(id, name, wallet_group)"
         )
         .order("created_at", { ascending: false })
-        .limit(300),
-      user.role === "INTI"
-        ? supabase
-            .from("members")
-            .select(
-              "id, full_name, nim, division_id, status, exited_at, created_at, division:divisions(id, name)"
-            )
-            .order("full_name", { ascending: true })
-        : Promise.resolve({ data: [], error: null }),
-      supabase
-        .from("divisions")
-        .select("id, name, rab_budget, kas_divisi_nominal, is_active, created_at")
-        .eq("is_active", true)
-        .order("name", { ascending: true }),
+        .limit(400),
+      getCachedMembers(),
+      getCachedDivisions(),
       accountsQuery,
       getFeeSettingsConfig(),
       user.role === "INTI"
@@ -76,45 +72,71 @@ export default async function FinesPage() {
         : Promise.resolve({ data: [], error: null }),
     ]);
 
-  const fines: FineWithMemberRow[] = (finesRes.data ?? [])
-    .map((f) => {
-      const rawMember = Array.isArray(f.member) ? f.member[0] ?? null : f.member ?? null;
-      const memberDiv = rawMember
-        ? Array.isArray(rawMember.division)
-          ? rawMember.division[0] ?? null
-          : rawMember.division ?? null
-        : null;
-      const creator = Array.isArray(f.creator) ? f.creator[0] ?? null : f.creator ?? null;
-      const danusSession = Array.isArray(f.danus_session)
-        ? f.danus_session[0] ?? null
-        : f.danus_session ?? null;
-      const cashAccount = Array.isArray(f.cash_account)
-        ? f.cash_account[0] ?? null
-        : f.cash_account ?? null;
+  const allMappedFines: FineWithMemberRow[] = (finesRes.data ?? []).map((f) => {
+    const rawMember = Array.isArray(f.member) ? f.member[0] ?? null : f.member ?? null;
+    const memberDiv = rawMember
+      ? Array.isArray(rawMember.division)
+        ? rawMember.division[0] ?? null
+        : rawMember.division ?? null
+      : null;
+    const issuerDivision = Array.isArray(f.issuer_division)
+      ? f.issuer_division[0] ?? null
+      : f.issuer_division ?? null;
+    const targetDivision = Array.isArray(f.target_division)
+      ? f.target_division[0] ?? null
+      : f.target_division ?? null;
+    const creator = Array.isArray(f.creator) ? f.creator[0] ?? null : f.creator ?? null;
+    const reviewer = Array.isArray(f.reviewer) ? f.reviewer[0] ?? null : f.reviewer ?? null;
+    const danusSession = Array.isArray(f.danus_session)
+      ? f.danus_session[0] ?? null
+      : f.danus_session ?? null;
+    const cashAccount = Array.isArray(f.cash_account)
+      ? f.cash_account[0] ?? null
+      : f.cash_account ?? null;
 
-      return {
-        ...f,
-        original_amount: Number(f.original_amount ?? 0),
-        adjusted_amount: Number(f.adjusted_amount ?? 0),
-        paid_amount: Number(f.paid_amount ?? 0),
-        member: rawMember ? { ...rawMember, division: memberDiv } : null,
-        creator,
-        danus_session: danusSession,
-        cash_account: cashAccount,
-      };
-    })
-    .filter((f) => (user.role === "DIVISI" ? f.member?.division_id === user.divisionId : true));
+    return {
+      ...f,
+      member_id: f.member_id ?? null,
+      target_type: (f.target_type as FineTargetType | undefined) ?? "MEMBER",
+      fund_destination: (f.fund_destination as FineFundDestination | undefined) ?? "INTI",
+      approval_status: (f.approval_status as FineApprovalStatus | undefined) ?? "APPROVED",
+      original_amount: Number(f.original_amount ?? 0),
+      adjusted_amount: Number(f.adjusted_amount ?? 0),
+      paid_amount: Number(f.paid_amount ?? 0),
+      member: rawMember ? { ...rawMember, division: memberDiv } : null,
+      issuer_division: issuerDivision,
+      target_division: targetDivision,
+      creator,
+      reviewer,
+      danus_session: danusSession,
+      cash_account: cashAccount,
+    };
+  });
 
-  const members: MemberRow[] = (membersRes.data ?? []).map((m) => ({
-    ...m,
-    division: Array.isArray(m.division) ? m.division[0] ?? null : m.division ?? null,
-  }));
+  // Scoped fines for billing/ledger:
+  // - INTI: all fines
+  // - DIVISI: member fines in own division + approved inter-division fines targeting own division
+  const fines: FineWithMemberRow[] =
+    user.role === "INTI"
+      ? allMappedFines
+      : allMappedFines.filter((f) => {
+          if (f.target_type === "DIVISION") {
+            return f.target_division_id === user.divisionId;
+          }
+          return f.member?.division_id === user.divisionId;
+        });
 
-  const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
-    ...d,
-    rab_budget: Number(d.rab_budget ?? 0),
-    kas_divisi_nominal: Number(d.kas_divisi_nominal ?? 0),
-  }));
+  // Transparent social-control audit log: ALL inter-division fines (read-only for DIVISI & INTI)
+  const interDivisionAuditFines: FineWithMemberRow[] = allMappedFines.filter(
+    (f) => f.target_type === "DIVISION"
+  );
+
+  const members: MemberRow[] =
+    user.role === "DIVISI"
+      ? allMembers.filter((m) => m.division_id === safeDivId && m.status === "ACTIVE")
+      : allMembers;
+
+  const divisions: DivisionRow[] = allDivisions.filter((d) => d.is_active);
 
   const cashAccounts: CashAccountRow[] = (accountsRes.data ?? []).map((a) => ({
     ...a,
@@ -139,12 +161,12 @@ export default async function FinesPage() {
         </div>
         <div>
           <h1 className="text-xl font-bold text-slate-900">
-            Denda, Piutang Danus &amp; Exit Settlement
+            Denda Anggota, Denda Antar-Divisi &amp; Piutang
           </h1>
           <p className="text-sm text-slate-600">
             {user.role === "INTI"
-              ? "Pusat pengelolaan denda telat Danus, piutang Danus, denda manual, proses anggota keluar (Exit Settlement), pelunasan CASH/QRIS, serta keringanan/penghapusan."
-              : `Daftar tagihan denda & piutang anggota Divisi ${user.divisionName ?? ""} beserta pencatatan pelunasan CASH/QRIS.`}
+              ? "Kelola denda anggota (Setor Pusat & Kas Internal Divisi), antrean approval denda antar-divisi, piutang Danus, serta Exit Settlement."
+              : `Kelola denda anggota Divisi ${user.divisionName ?? ""}, Kas Internal Divisi terpisah, ajukan denda antar-divisi, dan pantau audit transparan.`}
           </p>
         </div>
       </div>
@@ -152,12 +174,19 @@ export default async function FinesPage() {
       {finesRes.error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
           Gagal memuat data denda &amp; piutang: {finesRes.error.message}
+          <p className="mt-1 text-xs">
+            Pastikan migrasi <code>supabase/schema_fase7_fines.sql</code> sudah dijalankan di
+            Supabase SQL Editor.
+          </p>
         </div>
       )}
 
       <FinesManager
         userRole={user.role}
+        userDivisionId={user.divisionId}
+        userDivisionName={user.divisionName}
         fines={fines}
+        interDivisionAuditFines={interDivisionAuditFines}
         members={members}
         divisions={divisions}
         cashAccounts={cashAccounts}
