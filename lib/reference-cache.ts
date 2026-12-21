@@ -69,7 +69,9 @@ export const getCachedDanusMenus = unstable_cache(
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from("danus_day_menus")
-      .select("day_of_week, menu_name, notes, updated_at");
+      .select(
+        "day_of_week, menu_name, notes, product_default_qty, product_unit_cost, packaging_name, packaging_default_qty, packaging_unit_cost, updated_at"
+      );
 
     if (error) {
       throw new Error(`Gagal memuat menu Danus: ${error.message}`);
@@ -79,10 +81,15 @@ export const getCachedDanusMenus = unstable_cache(
       day_of_week: m.day_of_week as DanusDay,
       menu_name: m.menu_name,
       notes: m.notes ?? null,
+      product_default_qty: Number(m.product_default_qty ?? 0),
+      product_unit_cost: Number(m.product_unit_cost ?? 0),
+      packaging_name: m.packaging_name ?? "Box",
+      packaging_default_qty: Number(m.packaging_default_qty ?? 0),
+      packaging_unit_cost: Number(m.packaging_unit_cost ?? 0),
       updated_at: m.updated_at,
     }));
   },
-  ["ref-danus-menus-v1"],
+  ["ref-danus-menus-v2"],
   { tags: [CACHE_TAGS.DANUS_MENUS], revalidate: 300 }
 );
 
@@ -105,5 +112,45 @@ export const getCachedDanusQuotas = unstable_cache(
     }));
   },
   ["ref-danus-quotas-v1"],
+  { tags: [CACHE_TAGS.DANUS_QUOTAS], revalidate: 300 }
+);
+
+const DAILY_QUOTA_DAYS: DanusDay[] = ["SENIN", "SELASA", "RABU", "KAMIS", "JUMAT"];
+
+export const getCachedDanusDailyQuotas = unstable_cache(
+  async (): Promise<Record<DanusDay, number>> => {
+    const supabase = getSupabaseAdmin();
+    const keys = DAILY_QUOTA_DAYS.map((d) => `danus_daily_quota_${d}`);
+
+    const [settingsRes, legacyQuotasRes] = await Promise.all([
+      supabase.from("app_settings").select("key, value").in("key", keys),
+      supabase.from("danus_day_quotas").select("day_of_week, quota"),
+    ]);
+
+    const settingsMap = new Map<string, number>();
+    for (const row of settingsRes.data ?? []) {
+      const parsed = Number(row.value);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        settingsMap.set(row.key, Math.trunc(parsed));
+      }
+    }
+
+    const legacySumMap = new Map<DanusDay, number>();
+    for (const row of legacyQuotasRes.data ?? []) {
+      const day = row.day_of_week as DanusDay;
+      legacySumMap.set(day, (legacySumMap.get(day) ?? 0) + Math.max(0, Number(row.quota ?? 0)));
+    }
+
+    const result = {} as Record<DanusDay, number>;
+    for (const day of DAILY_QUOTA_DAYS) {
+      const key = `danus_daily_quota_${day}`;
+      result[day] = settingsMap.has(key)
+        ? settingsMap.get(key)!
+        : legacySumMap.get(day) ?? 0;
+    }
+
+    return result;
+  },
+  ["ref-danus-daily-quotas-v1"],
   { tags: [CACHE_TAGS.DANUS_QUOTAS], revalidate: 300 }
 );

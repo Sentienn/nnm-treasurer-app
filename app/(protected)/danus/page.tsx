@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getDanusSettingsConfig } from "@/lib/settings-server";
 import {
+  getCachedDanusDailyQuotas,
   getCachedDanusMenus,
   getCachedDanusQuotas,
   getCachedDivisions,
@@ -37,12 +38,13 @@ export default async function DanusPage() {
     danusAccRes,
     danusSettings,
     quotas,
+    dailyQuotas,
     menus,
   ] = await Promise.all([
     supabase
       .from("danus_sessions")
       .select(
-        "id, title, session_date, session_day, cutoff_at, unit_price, late_fine_amount, capital_source, capital_account_id, capital_amount, product_capital_amount, packaging_capital_amount, capital_owner_name, total_gross_revenue, capital_reimbursed, capital_shortfall, status, closed_at, created_by, created_at, capital_account:cash_accounts!danus_sessions_capital_account_id_fkey(id, name), creator:users!danus_sessions_created_by_fkey(id, full_name)"
+        "id, title, session_date, session_day, cutoff_at, unit_price, late_fine_amount, capital_source, capital_account_id, capital_amount, product_capital_amount, packaging_capital_amount, product_name, product_qty, product_unit_cost, packaging_name, packaging_qty, packaging_unit_cost, capital_payment_scheme, capital_settled_at, receipt_url, capital_owner_name, total_gross_revenue, capital_reimbursed, capital_shortfall, status, closed_at, created_by, created_at, capital_account:cash_accounts!danus_sessions_capital_account_id_fkey(id, name), creator:users!danus_sessions_created_by_fkey(id, full_name)"
       )
       .order("created_at", { ascending: false })
       .limit(50),
@@ -66,6 +68,7 @@ export default async function DanusPage() {
       .order("name", { ascending: true }),
     getDanusSettingsConfig(),
     getCachedDanusQuotas(),
+    getCachedDanusDailyQuotas(),
     getCachedDanusMenus(),
   ]);
 
@@ -91,7 +94,7 @@ export default async function DanusPage() {
   const seenFineIds = new Set<string>();
 
   if (sessionIds.length > 0) {
-    const [participantsRes, bySessionRes] = await Promise.all([
+    const [participantsRes, bySessionRes, byRefRes] = await Promise.all([
       supabase
         .from("danus_participants")
         .select(
@@ -106,6 +109,15 @@ export default async function DanusPage() {
         .in("type", ["DANUS_DEBT", "DANUS_LATE"])
         .neq("status", "VOIDED")
         .in("danus_session_id", sessionIds),
+      supabase
+        .from("fines_and_settlements")
+        .select(
+          "id, type, reference_id, danus_session_id, payment_method, adjusted_amount, paid_amount, status"
+        )
+        .in("type", ["DANUS_DEBT", "DANUS_LATE"])
+        .neq("status", "VOIDED")
+        .is("danus_session_id", null)
+        .not("reference_id", "is", null),
     ]);
 
     for (const row of participantsRes.data ?? []) {
@@ -130,19 +142,6 @@ export default async function DanusPage() {
       participantToSession.set(row.id, row.session_id);
       allParticipantIds.push(row.id);
     }
-
-    const byRefRes =
-      allParticipantIds.length > 0
-        ? await supabase
-            .from("fines_and_settlements")
-            .select(
-              "id, type, reference_id, danus_session_id, payment_method, adjusted_amount, paid_amount, status"
-            )
-            .in("type", ["DANUS_DEBT", "DANUS_LATE"])
-            .neq("status", "VOIDED")
-            .is("danus_session_id", null)
-            .in("reference_id", allParticipantIds)
-        : { data: [], error: null };
 
     const combinedFines = [...(bySessionRes.data ?? []), ...(byRefRes.data ?? [])];
     for (const f of combinedFines) {
@@ -283,6 +282,17 @@ export default async function DanusPage() {
       capital_amount: capitalAmount,
       product_capital_amount: Number(s.product_capital_amount ?? 0),
       packaging_capital_amount: Number(s.packaging_capital_amount ?? 0),
+      product_name: s.product_name ?? null,
+      product_qty: Number(s.product_qty ?? 0),
+      product_unit_cost: Number(s.product_unit_cost ?? 0),
+      packaging_name: s.packaging_name ?? "Box",
+      packaging_qty: Number(s.packaging_qty ?? 0),
+      packaging_unit_cost: Number(s.packaging_unit_cost ?? 0),
+      capital_payment_scheme:
+        (s.capital_payment_scheme as "BAYAR_LANGSUNG" | "TALANGAN_AKHIR" | null) ??
+        (s.capital_source === "INTI_CASH" ? "BAYAR_LANGSUNG" : "TALANGAN_AKHIR"),
+      capital_settled_at: s.capital_settled_at ?? null,
+      receipt_url: s.receipt_url ?? null,
       total_gross_revenue: Number(s.total_gross_revenue ?? 0),
       capital_reimbursed: Number(s.capital_reimbursed ?? 0),
       capital_shortfall: Number(s.capital_shortfall ?? 0),
@@ -353,6 +363,7 @@ export default async function DanusPage() {
         intiAccounts={intiAccounts}
         danusAccounts={danusAccounts}
         quotas={quotas}
+        dailyQuotas={dailyQuotas}
         menus={menus}
       />
     </div>

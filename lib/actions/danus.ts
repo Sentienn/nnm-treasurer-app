@@ -52,6 +52,14 @@ const createDanusSessionSchema = z.object({
     .trim()
     .max(100, "Nama pemilik modal maksimal 100 karakter.")
     .optional(),
+  productName: z.string().trim().max(120).optional(),
+  productQty: nonNegIntField("Jumlah produk"),
+  productUnitCost: nonNegIntField("Harga satuan produk"),
+  packagingName: z.string().trim().max(80).optional(),
+  packagingQty: nonNegIntField("Jumlah packaging"),
+  packagingUnitCost: nonNegIntField("Harga satuan packaging"),
+  capitalPaymentScheme: z.enum(["BAYAR_LANGSUNG", "TALANGAN_AKHIR"]).default("TALANGAN_AKHIR"),
+  receiptUrl: z.string().trim().max(500).optional(),
 });
 
 const closeDanusSessionSchema = z.object({
@@ -89,6 +97,10 @@ export async function createDanusSessionAction(
     return { success: false, error: auth.error ?? "Akses ditolak." };
   }
 
+  const rawProdQty = String(formData.get("productQty") ?? "0").trim() || "0";
+  const rawProdUnitCost = String(formData.get("productUnitCost") ?? "0").trim() || "0";
+  const rawPackQty = String(formData.get("packagingQty") ?? "0").trim() || "0";
+  const rawPackUnitCost = String(formData.get("packagingUnitCost") ?? "0").trim() || "0";
   const rawProd = String(formData.get("productCapitalAmount") ?? "0").trim() || "0";
   const rawPack = String(formData.get("packagingCapitalAmount") ?? "0").trim() || "0";
   const rawCap = String(formData.get("capitalAmount") ?? "0").trim() || "0";
@@ -106,6 +118,17 @@ export async function createDanusSessionAction(
     productCapitalAmount: rawProd,
     packagingCapitalAmount: rawPack,
     capitalOwnerName: String(formData.get("capitalOwnerName") ?? "").trim() || undefined,
+    productName: String(formData.get("productName") ?? "").trim() || undefined,
+    productQty: rawProdQty,
+    productUnitCost: rawProdUnitCost,
+    packagingName: String(formData.get("packagingName") ?? "Box").trim() || "Box",
+    packagingQty: rawPackQty,
+    packagingUnitCost: rawPackUnitCost,
+    capitalPaymentScheme:
+      formData.get("capitalPaymentScheme") === "BAYAR_LANGSUNG"
+        ? "BAYAR_LANGSUNG"
+        : "TALANGAN_AKHIR",
+    receiptUrl: String(formData.get("receiptUrl") ?? "").trim() || undefined,
   });
 
   if (!parsed.success) {
@@ -122,17 +145,20 @@ export async function createDanusSessionAction(
     };
   }
 
-  if (
-    parsed.data.capitalSource === "PERSONAL_ADVANCE" &&
-    (!parsed.data.capitalOwnerName || parsed.data.capitalOwnerName.length < 2)
-  ) {
-    return {
-      success: false,
-      error: "Nama pemilik modal talangan pribadi wajib diisi minimal 2 karakter.",
-    };
-  }
+  const effectiveOwnerName =
+    parsed.data.capitalSource === "PERSONAL_ADVANCE"
+      ? parsed.data.capitalOwnerName && parsed.data.capitalOwnerName.length >= 2
+        ? parsed.data.capitalOwnerName
+        : "Tim Danus"
+      : null;
 
-  const breakdownTotal = parsed.data.productCapitalAmount + parsed.data.packagingCapitalAmount;
+  const computedProdSubtotal = parsed.data.productQty * parsed.data.productUnitCost;
+  const computedPackSubtotal = parsed.data.packagingQty * parsed.data.packagingUnitCost;
+  const finalProductCapital =
+    computedProdSubtotal > 0 ? computedProdSubtotal : parsed.data.productCapitalAmount;
+  const finalPackagingCapital =
+    computedPackSubtotal > 0 ? computedPackSubtotal : parsed.data.packagingCapitalAmount;
+  const breakdownTotal = finalProductCapital + finalPackagingCapital;
   const effectiveCapital = breakdownTotal > 0 ? breakdownTotal : parsed.data.capitalAmount;
 
   const supabase = getSupabaseAdmin();
@@ -147,10 +173,9 @@ export async function createDanusSessionAction(
     p_capital_account_id:
       parsed.data.capitalSource === "INTI_CASH" ? parsed.data.capitalAccountId : null,
     p_capital_amount: effectiveCapital,
-    p_product_capital_amount: parsed.data.productCapitalAmount,
-    p_packaging_capital_amount: parsed.data.packagingCapitalAmount,
-    p_capital_owner_name:
-      parsed.data.capitalSource === "PERSONAL_ADVANCE" ? parsed.data.capitalOwnerName : null,
+    p_product_capital_amount: finalProductCapital,
+    p_packaging_capital_amount: finalPackagingCapital,
+    p_capital_owner_name: effectiveOwnerName,
     p_actor_id: auth.session.id,
   });
 
@@ -158,7 +183,28 @@ export async function createDanusSessionAction(
     return { success: false, error: error.message || "Gagal membuka sesi Danus baru." };
   }
 
-  const result = data as { participant_count?: number } | null;
+  const result = data as { session_id?: string; participant_count?: number } | null;
+
+  // Simpan snapshot rincian produk/packaging, skema pembayaran modal & link nota ke record sesi
+  if (result?.session_id) {
+    await supabase
+      .from("danus_sessions")
+      .update({
+        product_name: parsed.data.productName ?? null,
+        product_qty: parsed.data.productQty,
+        product_unit_cost: parsed.data.productUnitCost,
+        packaging_name: parsed.data.packagingName ?? "Box",
+        packaging_qty: parsed.data.packagingQty,
+        packaging_unit_cost: parsed.data.packagingUnitCost,
+        capital_payment_scheme: parsed.data.capitalPaymentScheme,
+        capital_settled_at:
+          parsed.data.capitalPaymentScheme === "BAYAR_LANGSUNG"
+            ? new Date().toISOString()
+            : null,
+        receipt_url: parsed.data.receiptUrl ?? null,
+      })
+      .eq("id", result.session_id);
+  }
 
   revalidatePath("/danus");
   revalidatePath("/accounts");
@@ -537,8 +583,18 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     day_of_week: DanusDay;
     menu_name: string;
     notes: string | null;
+    product_default_qty: number;
+    product_unit_cost: number;
+    packaging_name: string;
+    packaging_default_qty: number;
+    packaging_unit_cost: number;
     updated_at: string;
   }> = [];
+
+  const parseNonNeg = (raw: FormDataEntryValue | null, fallback = 0): number => {
+    const n = Number(String(raw ?? "").trim());
+    return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : fallback;
+  };
 
   for (const day of DANUS_DAYS) {
     const menuName = String(formData.get(`menu_name_${day}`) ?? "").trim();
@@ -549,10 +605,28 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
         error: `Nama menu hari ${DANUS_DAY_LABELS[day]} wajib diisi minimal 2 karakter.`,
       };
     }
+
+    const hasModalFields = formData.has(`product_qty_${day}`) || formData.has(`product_cost_${day}`);
+    const productDefaultQty = hasModalFields ? parseNonNeg(formData.get(`product_qty_${day}`), 0) : 0;
+    const productUnitCost = hasModalFields ? parseNonNeg(formData.get(`product_cost_${day}`), 0) : 0;
+    const packagingName =
+      String(formData.get(`packaging_name_${day}`) ?? "Box").trim() || "Box";
+    const packagingDefaultQty = hasModalFields
+      ? parseNonNeg(formData.get(`packaging_qty_${day}`), 0)
+      : 0;
+    const packagingUnitCost = hasModalFields
+      ? parseNonNeg(formData.get(`packaging_cost_${day}`), 0)
+      : 0;
+
     rows.push({
       day_of_week: day,
       menu_name: menuName,
       notes,
+      product_default_qty: productDefaultQty,
+      product_unit_cost: productUnitCost,
+      packaging_name: packagingName,
+      packaging_default_qty: packagingDefaultQty,
+      packaging_unit_cost: packagingUnitCost,
       updated_at: nowIso,
     });
   }
@@ -563,7 +637,7 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     .upsert(rows, { onConflict: "day_of_week" });
 
   if (error) {
-    return { success: false, error: `Gagal menyimpan menu harian: ${error.message}` };
+    return { success: false, error: `Gagal menyimpan modal & menu harian: ${error.message}` };
   }
 
   await writeAuditLog({
@@ -572,8 +646,17 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     tableName: "danus_day_menus",
     recordId: null,
     oldData: null,
-    newData: Object.fromEntries(rows.map((r) => [r.day_of_week, r.menu_name])),
-    reason: "Pembaruan menu makanan rencana harian Danus (Senin–Jumat)",
+    newData: Object.fromEntries(
+      rows.map((r) => [
+        r.day_of_week,
+        {
+          menu_name: r.menu_name,
+          product: `${r.product_default_qty} x ${r.product_unit_cost}`,
+          packaging: `${r.packaging_name} ${r.packaging_default_qty} x ${r.packaging_unit_cost}`,
+        },
+      ])
+    ),
+    reason: "Pembaruan master modal & menu harian Danus (Senin–Jumat)",
   });
 
   revalidateTag(CACHE_TAGS.DANUS_MENUS, { expire: 0 });
@@ -582,7 +665,103 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
 
   return {
     success: true,
-    message: "Menu makanan harian (Senin–Jumat) berhasil diperbarui.",
+    message: "Master Modal & Menu Harian (Senin–Jumat) berhasil diperbarui.",
+  };
+}
+
+export async function settleDanusCapitalAction(
+  sessionId: string,
+  receiptUrl?: string
+): Promise<ActionResult> {
+  const auth = await requireActionAuth(["DANUS", "INTI"]);
+  if (auth.error || !auth.session) {
+    return { success: false, error: auth.error ?? "Akses ditolak." };
+  }
+
+  if (!z.string().uuid().safeParse(sessionId).success) {
+    return { success: false, error: "ID sesi Danus tidak valid." };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: existing, error: fetchErr } = await supabase
+    .from("danus_sessions")
+    .select("id, title, capital_amount, capital_settled_at, receipt_url")
+    .eq("id", sessionId)
+    .maybeSingle();
+
+  if (fetchErr || !existing) {
+    return { success: false, error: "Sesi Danus tidak ditemukan." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanUrl = receiptUrl?.trim() ? receiptUrl.trim() : existing.receipt_url ?? null;
+
+  const { error } = await supabase
+    .from("danus_sessions")
+    .update({
+      capital_settled_at: nowIso,
+      receipt_url: cleanUrl,
+    })
+    .eq("id", sessionId);
+
+  if (error) {
+    return { success: false, error: `Gagal melunasi status modal: ${error.message}` };
+  }
+
+  await writeAuditLog({
+    actorUserId: auth.session.id,
+    action: "SETTLE_DANUS_CAPITAL",
+    tableName: "danus_sessions",
+    recordId: sessionId,
+    oldData: { capital_settled_at: existing.capital_settled_at },
+    newData: { capital_settled_at: nowIso, receipt_url: cleanUrl },
+    reason: `Pelunasan modal talangan sesi "${existing.title}"`,
+  });
+
+  revalidatePath("/danus");
+  return {
+    success: true,
+    message: `Modal sesi "${existing.title}" (${formatRupiah(Number(existing.capital_amount ?? 0))}) ditandai LUNAS.`,
+  };
+}
+
+export async function updateDanusSessionReceiptAction(
+  sessionId: string,
+  receiptUrl: string
+): Promise<ActionResult> {
+  const auth = await requireActionAuth(["DANUS", "INTI"]);
+  if (auth.error || !auth.session) {
+    return { success: false, error: auth.error ?? "Akses ditolak." };
+  }
+
+  if (!z.string().uuid().safeParse(sessionId).success) {
+    return { success: false, error: "ID sesi Danus tidak valid." };
+  }
+
+  const cleanUrl = receiptUrl.trim() || null;
+  if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+    return {
+      success: false,
+      error: "Link nota/bukti harus diawali dengan http:// atau https://.",
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase
+    .from("danus_sessions")
+    .update({ receipt_url: cleanUrl })
+    .eq("id", sessionId);
+
+  if (error) {
+    return { success: false, error: `Gagal menyimpan link nota/bukti: ${error.message}` };
+  }
+
+  revalidatePath("/danus");
+  return {
+    success: true,
+    message: cleanUrl
+      ? "Link nota/bukti sesi Danus berhasil disimpan."
+      : "Link nota/bukti sesi Danus dikosongkan.",
   };
 }
 
@@ -592,54 +771,50 @@ export async function saveDanusQuotasAction(formData: FormData): Promise<ActionR
     return { success: false, error: auth.error ?? "Akses ditolak." };
   }
 
-  const rows: Array<{ division_id: string; day_of_week: DanusDay; quota: number }> = [];
-  const uuidCheck = z.string().uuid();
+  const upsertRows: Array<{ key: string; value: string; description: string }> = [];
+  const auditSummary: Record<string, number> = {};
 
-  for (const [key, value] of formData.entries()) {
-    if (!key.startsWith("quota_")) continue;
-    const rest = key.slice("quota_".length);
-    const lastUnderscore = rest.lastIndexOf("_");
-    if (lastUnderscore === -1) continue;
-
-    const divisionId = rest.slice(0, lastUnderscore);
-    const day = rest.slice(lastUnderscore + 1) as DanusDay;
-
-    if (!uuidCheck.safeParse(divisionId).success) continue;
-    if (!DANUS_DAYS.includes(day)) continue;
-
-    const rawNum = String(value ?? "").trim();
+  for (const day of DANUS_DAYS) {
+    const rawNum = String(formData.get(`daily_quota_${day}`) ?? "").trim();
     if (!/^\d+$/.test(rawNum)) {
-      return { success: false, error: "Angka kuota harus berupa bilangan bulat >= 0." };
+      return {
+        success: false,
+        error: `Kuota hari ${DANUS_DAY_LABELS[day]} harus berupa bilangan bulat >= 0.`,
+      };
     }
     const quota = Number(rawNum);
-    if (!Number.isSafeInteger(quota) || quota < 0 || quota > 500) {
-      return { success: false, error: "Angka kuota di luar rentang valid (0–500)." };
+    if (!Number.isSafeInteger(quota) || quota < 0 || quota > 5000) {
+      return {
+        success: false,
+        error: `Kuota hari ${DANUS_DAY_LABELS[day]} di luar rentang valid (0–5000).`,
+      };
     }
 
-    rows.push({ division_id: divisionId, day_of_week: day, quota });
-  }
-
-  if (rows.length === 0) {
-    return { success: false, error: "Tidak ada data kuota yang dikirim." };
+    upsertRows.push({
+      key: `danus_daily_quota_${day}`,
+      value: String(quota),
+      description: `Kuota total harian Danus hari ${DANUS_DAY_LABELS[day]} (lintas divisi)`,
+    });
+    auditSummary[day] = quota;
   }
 
   const supabase = getSupabaseAdmin();
   const { error } = await supabase
-    .from("danus_day_quotas")
-    .upsert(rows, { onConflict: "division_id,day_of_week" });
+    .from("app_settings")
+    .upsert(upsertRows, { onConflict: "key" });
 
   if (error) {
-    return { success: false, error: `Gagal menyimpan kuota divisi: ${error.message}` };
+    return { success: false, error: `Gagal menyimpan kuota harian: ${error.message}` };
   }
 
   await writeAuditLog({
     actorUserId: auth.session.id,
-    action: "UPDATE_DANUS_DAY_QUOTAS",
-    tableName: "danus_day_quotas",
+    action: "UPDATE_DANUS_DAILY_QUOTAS",
+    tableName: "app_settings",
     recordId: null,
     oldData: null,
-    newData: { updated_cells: rows.length },
-    reason: `Pembaruan matriks kuota jadwal Danus (${rows.length} sel divisi × hari)`,
+    newData: auditSummary,
+    reason: "Pembaruan kuota total harian Danus (Senin–Jumat)",
   });
 
   revalidateTag(CACHE_TAGS.DANUS_QUOTAS, { expire: 0 });
@@ -648,7 +823,7 @@ export async function saveDanusQuotasAction(formData: FormData): Promise<ActionR
 
   return {
     success: true,
-    message: "Matriks kuota per divisi berhasil diperbarui.",
+    message: "Kuota total harian Danus (Senin–Jumat) berhasil diperbarui.",
   };
 }
 

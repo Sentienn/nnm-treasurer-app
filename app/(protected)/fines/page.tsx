@@ -41,38 +41,78 @@ export default async function FinesPage() {
       .eq("division_id", safeDivId);
   }
 
-  const [finesRes, allMembers, allDivisions, accountsRes, settings, waiversRes, paymentsRes] =
-    await Promise.all([
-      supabase
-        .from("fines_and_settlements")
-        .select(
-          "id, member_id, type, target_type, issuer_division_id, target_division_id, fund_destination, approval_status, reference_id, danus_session_id, payment_method, cash_account_id, original_amount, adjusted_amount, paid_amount, status, notes, reason, evidence_url, review_note, reviewed_by, reviewed_at, created_by, created_at, member:members(id, full_name, nim, division_id, status, division:divisions(id, name)), issuer_division:divisions!fines_and_settlements_issuer_division_id_fkey(id, name), target_division:divisions!fines_and_settlements_target_division_id_fkey(id, name), creator:users!fines_and_settlements_created_by_fkey(id, full_name), reviewer:users!fines_and_settlements_reviewed_by_fkey(id, full_name), danus_session:danus_sessions(id, title, session_date), cash_account:cash_accounts(id, name, wallet_group)"
-        )
-        .order("created_at", { ascending: false })
-        .limit(400),
-      getCachedMembers(),
-      getCachedDivisions(),
-      accountsQuery,
-      getFeeSettingsConfig(),
-      user.role === "INTI"
-        ? supabase
-            .from("member_waivers")
-            .select(
-              "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at"
-            )
-        : Promise.resolve({ data: [], error: null }),
-      user.role === "INTI"
-        ? supabase
-            .from("member_payments")
-            .select(
-              "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at"
-            )
-            .neq("status", "VOIDED")
-            .limit(3000)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
+  const FINES_BASE_SELECT =
+    "id, member_id, type, target_type, issuer_division_id, target_division_id, fund_destination, approval_status, reference_id, danus_session_id, payment_method, cash_account_id, original_amount, adjusted_amount, paid_amount, status, notes, reason, evidence_url, review_note, reviewed_by, reviewed_at, created_by, created_at, issuer_division:divisions!fines_and_settlements_issuer_division_id_fkey(id, name), target_division:divisions!fines_and_settlements_target_division_id_fkey(id, name), creator:users!fines_and_settlements_created_by_fkey(id, full_name), reviewer:users!fines_and_settlements_reviewed_by_fkey(id, full_name), danus_session:danus_sessions(id, title, session_date), cash_account:cash_accounts(id, name, wallet_group)";
 
-  const allMappedFines: FineWithMemberRow[] = (finesRes.data ?? []).map((f) => {
+  // Push DIVISI filtering directly to DB to avoid fetching other divisions' member fines
+  const [
+    finesRes,
+    divisiInterDivFinesRes,
+    allMembers,
+    allDivisions,
+    accountsRes,
+    settings,
+    waiversRes,
+    paymentsRes,
+  ] = await Promise.all([
+    user.role === "INTI"
+      ? supabase
+          .from("fines_and_settlements")
+          .select(
+            `${FINES_BASE_SELECT}, member:members(id, full_name, nim, division_id, status, division:divisions(id, name))`
+          )
+          .order("created_at", { ascending: false })
+          .limit(400)
+      : supabase
+          .from("fines_and_settlements")
+          .select(
+            `${FINES_BASE_SELECT}, member:members!inner(id, full_name, nim, division_id, status, division:divisions(id, name))`
+          )
+          .eq("target_type", "MEMBER")
+          .eq("member.division_id", safeDivId)
+          .order("created_at", { ascending: false })
+          .limit(250),
+    user.role === "DIVISI"
+      ? supabase
+          .from("fines_and_settlements")
+          .select(
+            `${FINES_BASE_SELECT}, member:members(id, full_name, nim, division_id, status, division:divisions(id, name))`
+          )
+          .eq("target_type", "DIVISION")
+          .order("created_at", { ascending: false })
+          .limit(150)
+      : Promise.resolve({ data: [], error: null }),
+    getCachedMembers(),
+    getCachedDivisions(),
+    accountsQuery,
+    getFeeSettingsConfig(),
+    user.role === "INTI"
+      ? supabase
+          .from("member_waivers")
+          .select(
+            "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at"
+          )
+      : Promise.resolve({ data: [], error: null }),
+    user.role === "INTI"
+      ? supabase
+          .from("member_payments")
+          .select(
+            "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at"
+          )
+          .neq("status", "VOIDED")
+          .in("fee_type", ["KAS_PLENO", "KAS_DIVISI", "SERAGAM"])
+          .limit(3000)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  const rawCombinedFines =
+    user.role === "INTI"
+      ? finesRes.data ?? []
+      : [...(finesRes.data ?? []), ...(divisiInterDivFinesRes.data ?? [])].sort((a, b) =>
+          b.created_at.localeCompare(a.created_at)
+        );
+
+  const allMappedFines: FineWithMemberRow[] = rawCombinedFines.map((f) => {
     const rawMember = Array.isArray(f.member) ? f.member[0] ?? null : f.member ?? null;
     const memberDiv = rawMember
       ? Array.isArray(rawMember.division)

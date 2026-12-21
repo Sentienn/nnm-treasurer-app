@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { publicSelectDanusDayAction } from "@/lib/actions/danus-plotting";
 import { DANUS_DAYS, DANUS_DAY_LABELS } from "@/lib/danus-constants";
-import type { DanusDay, DanusDayMenuRow, DanusDayQuotaRow } from "@/lib/types";
+import type { DanusDay, DanusDayMenuRow } from "@/lib/types";
 
 export interface PublicPlottingDivision {
   id: string;
@@ -29,14 +29,14 @@ export interface PublicPlottingMember {
 interface PublicDanusPlottingProps {
   divisions: PublicPlottingDivision[];
   members: PublicPlottingMember[];
-  quotas: DanusDayQuotaRow[];
+  dailyQuotas: Record<DanusDay, number>;
   menus: DanusDayMenuRow[];
 }
 
 export function PublicDanusPlotting({
   divisions,
   members,
-  quotas,
+  dailyQuotas,
   menus,
 }: PublicDanusPlottingProps) {
   const [formState, formAction, isPending] = useActionState(publicSelectDanusDayAction, null);
@@ -58,38 +58,21 @@ export function PublicDanusPlotting({
     return map;
   }, [menus]);
 
-  // Map quota: `${divisionId}:${day}` -> quota
-  const quotaMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const q of quotas) {
-      map.set(`${q.division_id}:${q.day_of_week}`, q.quota);
+  // Pure daily total quota & assigned count across ALL divisions
+  const dayTotals = useMemo(() => {
+    const assignedPerDay = new Map<DanusDay, number>();
+    for (const day of DANUS_DAYS) {
+      assignedPerDay.set(day, 0);
     }
-    return map;
-  }, [quotas]);
-
-  // Map assigned count: `${divisionId}:${day}` -> count
-  const assignedMap = useMemo(() => {
-    const map = new Map<string, number>();
     for (const m of members) {
       if (!m.danus_day) continue;
-      const key = `${m.division_id}:${m.danus_day}`;
-      map.set(key, (map.get(key) ?? 0) + 1);
+      assignedPerDay.set(m.danus_day, (assignedPerDay.get(m.danus_day) ?? 0) + 1);
     }
-    return map;
-  }, [members]);
 
-  // Total remaining slots per day across all divisions
-  const dayTotals = useMemo(() => {
     const map = new Map<DanusDay, { quota: number; assigned: number; remaining: number }>();
     for (const day of DANUS_DAYS) {
-      let totalQuota = 0;
-      let totalAssigned = 0;
-      for (const div of divisions) {
-        const q = quotaMap.get(`${div.id}:${day}`) ?? 0;
-        const a = assignedMap.get(`${div.id}:${day}`) ?? 0;
-        totalQuota += q;
-        totalAssigned += a;
-      }
+      const totalQuota = dailyQuotas[day] ?? 0;
+      const totalAssigned = assignedPerDay.get(day) ?? 0;
       map.set(day, {
         quota: totalQuota,
         assigned: totalAssigned,
@@ -97,7 +80,7 @@ export function PublicDanusPlotting({
       });
     }
     return map;
-  }, [divisions, quotaMap, assignedMap]);
+  }, [members, dailyQuotas]);
 
   const divisionMembersForForm = useMemo(
     () => members.filter((m) => m.division_id === selectedDivisionId),
@@ -121,12 +104,6 @@ export function PublicDanusPlotting({
     }
     return map;
   }, [divisions]);
-
-  function getRemainingForDivisionDay(divisionId: string, day: DanusDay): number {
-    const q = quotaMap.get(`${divisionId}:${day}`) ?? 0;
-    const a = assignedMap.get(`${divisionId}:${day}`) ?? 0;
-    return Math.max(0, q - a);
-  }
 
   return (
     <div className="space-y-6">
@@ -198,59 +175,11 @@ export function PublicDanusPlotting({
                   )}
                 </div>
                 <p className="text-[11px] font-mono text-slate-500">
-                  Terisi {stat.assigned} / {stat.quota} slot
+                  Terisi {stat.assigned} / {stat.quota}
                 </p>
               </div>
             );
           })}
-        </div>
-
-        {/* Matriks Sisa Kuota per Divisi */}
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-          <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-            <h3 className="text-xs font-bold text-slate-800">
-              Matriks Sisa Kuota per Divisi (Sisa / Kuota)
-            </h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-600">
-                  <th className="px-4 py-2.5 font-semibold">Divisi</th>
-                  {DANUS_DAYS.map((day) => (
-                    <th key={day} className="px-3 py-2.5 text-center font-semibold">
-                      {DANUS_DAY_LABELS[day]}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {divisions.map((div) => (
-                  <tr key={div.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-2 font-bold text-slate-900">{div.name}</td>
-                    {DANUS_DAYS.map((day) => {
-                      const q = quotaMap.get(`${div.id}:${day}`) ?? 0;
-                      const a = assignedMap.get(`${div.id}:${day}`) ?? 0;
-                      const rem = Math.max(0, q - a);
-                      return (
-                        <td key={day} className="px-3 py-2 text-center font-mono">
-                          <span
-                            className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                              rem > 0
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-slate-100 text-slate-400"
-                            }`}
-                          >
-                            {rem} / {q}
-                          </span>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </section>
 
@@ -344,13 +273,12 @@ export function PublicDanusPlotting({
           ) : (
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-slate-700">
-                Pilih Hari Danus (Sisa kuota divisi{" "}
-                {divisionNameMap.get(selectedDivisionId) ?? "-"}) *
+                Pilih Hari Danus (Kuota Harian Lintas Divisi) *
               </label>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 {DANUS_DAYS.map((day) => {
-                  const remaining = getRemainingForDivisionDay(selectedDivisionId, day);
-                  const disabled = remaining <= 0 || !selectedDivisionId;
+                  const stat = dayTotals.get(day) ?? { quota: 0, assigned: 0, remaining: 0 };
+                  const disabled = stat.quota <= 0 || stat.assigned >= stat.quota;
                   const checked = selectedDay === day;
                   const menu = menuMap.get(day);
                   return (
@@ -384,7 +312,9 @@ export function PublicDanusPlotting({
                           disabled ? "text-rose-600" : "text-emerald-700"
                         }`}
                       >
-                        {disabled ? "Slot Penuh" : `Sisa ${remaining} slot`}
+                        {disabled
+                          ? `Penuh (${stat.assigned} / ${stat.quota})`
+                          : `Terisi ${stat.assigned} / ${stat.quota}`}
                       </p>
                     </label>
                   );
@@ -395,8 +325,8 @@ export function PublicDanusPlotting({
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pt-1">
             <p className="text-[11px] text-slate-500">
-              * Data disimpan secara atomik dengan penguncian kuota divisi. Pastikan pilihan hari
-              sudah sesuai.
+              * Kuota dibatasi murni per hari (Senin–Jumat). Pilihan akan otomatis terkunci setelah
+              disimpan.
             </p>
             <button
               type="submit"

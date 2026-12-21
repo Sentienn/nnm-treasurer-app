@@ -44,6 +44,7 @@ interface DanusScheduleTabProps {
   activeMembers: MemberRow[];
   divisions: DivisionRow[];
   quotas: DanusDayQuotaRow[];
+  dailyQuotas: Record<DanusDay, number>;
   menus: DanusDayMenuRow[];
   onFeedback: (res: ActionResult) => void;
 }
@@ -57,6 +58,7 @@ export function DanusScheduleTab({
   activeMembers,
   divisions,
   quotas,
+  dailyQuotas,
   menus,
   onFeedback,
 }: DanusScheduleTabProps) {
@@ -84,23 +86,26 @@ export function DanusScheduleTab({
     return map;
   }, [menus]);
 
-  const quotaMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const q of quotas) {
-      map.set(`${q.division_id}:${q.day_of_week}`, q.quota);
+  // Count total active members assigned per day (pure daily quota, across all divisions)
+  const dayAssignedMap = useMemo(() => {
+    const map = new Map<DanusDay, number>();
+    for (const day of DANUS_DAYS) {
+      map.set(day, 0);
     }
-    return map;
-  }, [quotas]);
-
-  const assignedMap = useMemo(() => {
-    const map = new Map<string, number>();
     for (const m of activeMembers) {
       if (!m.danus_day) continue;
-      const key = `${m.division_id}:${m.danus_day}`;
-      map.set(key, (map.get(key) ?? 0) + 1);
+      map.set(m.danus_day, (map.get(m.danus_day) ?? 0) + 1);
     }
     return map;
   }, [activeMembers]);
+
+  const weeklyQuotaTotal = useMemo(
+    () => DANUS_DAYS.reduce((sum, day) => sum + (dailyQuotas[day] ?? 0), 0),
+    [dailyQuotas]
+  );
+
+  // Keep `quotas` prop referenced for backwards compatibility
+  void quotas;
 
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -143,19 +148,10 @@ export function DanusScheduleTab({
       m.danus_day ? DANUS_DAY_LABELS[m.danus_day] : "Belum Pilih",
     ]);
 
-    const quotaRows = divisions.map((div) => {
-      const cells: Array<string | number> = [div.name];
-      let totalQuota = 0;
-      let totalAssigned = 0;
-      for (const day of DANUS_DAYS) {
-        const q = quotaMap.get(`${div.id}:${day}`) ?? 0;
-        const a = assignedMap.get(`${div.id}:${day}`) ?? 0;
-        totalQuota += q;
-        totalAssigned += a;
-        cells.push(`${a}/${q}`);
-      }
-      cells.push(`${totalAssigned}/${totalQuota}`);
-      return cells;
+    const quotaRows = DANUS_DAYS.map((day) => {
+      const q = dailyQuotas[day] ?? 0;
+      const a = dayAssignedMap.get(day) ?? 0;
+      return [DANUS_DAY_LABELS[day], a, q, Math.max(0, q - a)];
     });
 
     const menuRows = DANUS_DAYS.map((day) => {
@@ -171,8 +167,8 @@ export function DanusScheduleTab({
         rows: memberRows,
       },
       {
-        name: "Kuota per Divisi",
-        headers: ["Divisi", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Total Terisi/Kuota"],
+        name: "Kuota Harian",
+        headers: ["Hari", "Terisi", "Kuota Harian", "Sisa Slot"],
         rows: quotaRows,
       },
       {
@@ -403,7 +399,7 @@ export function DanusScheduleTab({
         </div>
       </form>
 
-      {/* 3. Pengaturan Kuota per Divisi */}
+      {/* 3. Pengaturan Kuota Total Harian (Senin–Jumat, Murni per Hari) */}
       <form
         onSubmit={handleSaveQuotas}
         className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden"
@@ -411,78 +407,70 @@ export function DanusScheduleTab({
         <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Pengaturan Kuota per Divisi (Senin–Jumat)
+              Pengaturan Kuota Total per Hari (Senin–Jumat)
             </h3>
             <p className="text-xs text-slate-500">
-              Angka kecil di bawah input menampilkan jumlah anggota yang sudah terisi pada hari
-              tersebut.
+              Kuota dibatasi <strong>murni per hari</strong> lintas divisi (tanpa pembagian kuota
+              per sesi/shift atau per divisi). Total kuota mingguan:{" "}
+              <strong className="font-mono text-slate-800">{weeklyQuotaTotal} slot</strong>.
             </p>
           </div>
           <button
             type="submit"
             disabled={isPending}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
           >
             <Save className="h-3.5 w-3.5" />
-            Simpan Kuota
+            Simpan Kuota Harian
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-600">
-                <th className="px-4 py-2.5 font-semibold">Divisi</th>
-                {DANUS_DAYS.map((day) => (
-                  <th key={day} className="px-3 py-2.5 text-center font-semibold">
+        <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+          {DANUS_DAYS.map((day) => {
+            const q = dailyQuotas[day] ?? 0;
+            const assigned = dayAssignedMap.get(day) ?? 0;
+            const isFull = q > 0 && assigned >= q;
+            return (
+              <div
+                key={day}
+                className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-amber-800">
                     {DANUS_DAY_LABELS[day]}
-                  </th>
-                ))}
-                <th className="px-4 py-2.5 text-center font-semibold">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {divisions.map((div) => {
-                let divQuotaSum = 0;
-                let divAssignedSum = 0;
-                return (
-                  <tr key={div.id} className="hover:bg-slate-50/60">
-                    <td className="px-4 py-2.5 font-bold text-slate-900">{div.name}</td>
-                    {DANUS_DAYS.map((day) => {
-                      const q = quotaMap.get(`${div.id}:${day}`) ?? 0;
-                      const a = assignedMap.get(`${div.id}:${day}`) ?? 0;
-                      divQuotaSum += q;
-                      divAssignedSum += a;
-                      const over = a > q;
-                      return (
-                        <td key={day} className="px-2 py-2 text-center">
-                          <input
-                            type="number"
-                            name={`quota_${div.id}_${day}`}
-                            min={0}
-                            max={500}
-                            step={1}
-                            defaultValue={q}
-                            className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-mono text-xs text-slate-900"
-                          />
-                          <div
-                            className={`mt-0.5 font-mono text-[10px] ${
-                              over ? "font-bold text-rose-600" : "text-slate-400"
-                            }`}
-                          >
-                            Terisi: {a}
-                          </div>
-                        </td>
-                      );
-                    })}
-                    <td className="px-4 py-2.5 text-center font-mono font-semibold text-slate-700">
-                      {divAssignedSum} / {divQuotaSum}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      isFull
+                        ? "bg-rose-100 text-rose-700"
+                        : "bg-emerald-100 text-emerald-800"
+                    }`}
+                  >
+                    {isFull ? "Penuh" : `Sisa ${Math.max(0, q - assigned)}`}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Kuota Total Hari
+                  </label>
+                  <input
+                    type="number"
+                    name={`daily_quota_${day}`}
+                    min={0}
+                    max={5000}
+                    step={1}
+                    defaultValue={q}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                  />
+                </div>
+
+                <p className="font-mono text-[11px] text-slate-600">
+                  Terisi <strong>{assigned}</strong> / {q} orang
+                </p>
+              </div>
+            );
+          })}
         </div>
       </form>
 

@@ -2,20 +2,21 @@ import Link from "next/link";
 import { CalendarDays, Lock, ShoppingBag } from "lucide-react";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getDanusSettingsConfig } from "@/lib/settings-server";
+import { getCachedDanusDailyQuotas, getCachedDanusMenus } from "@/lib/reference-cache";
 import { sortDivisionsForDanus } from "@/lib/danus-constants";
 import {
   PublicDanusPlotting,
   type PublicPlottingDivision,
   type PublicPlottingMember,
 } from "@/components/PublicDanusPlotting";
-import type { DanusDay, DanusDayMenuRow, DanusDayQuotaRow } from "@/lib/types";
+import type { DanusDay } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export default async function PublicDanusPlottingPage() {
   const supabase = getSupabaseAdmin();
 
-  const [danusSettings, divisionsRes, membersRes, quotasRes, menusRes] = await Promise.all([
+  const [danusSettings, divisionsRes, membersRes, dailyQuotas, menus] = await Promise.all([
     getDanusSettingsConfig(),
     supabase
       .from("divisions")
@@ -28,8 +29,8 @@ export default async function PublicDanusPlottingPage() {
       .select("id, full_name, division_id, danus_day")
       .eq("status", "ACTIVE")
       .order("full_name", { ascending: true }),
-    supabase.from("danus_day_quotas").select("id, division_id, day_of_week, quota"),
-    supabase.from("danus_day_menus").select("day_of_week, menu_name, notes, updated_at"),
+    getCachedDanusDailyQuotas(),
+    getCachedDanusMenus(),
   ]);
 
   const divisions: PublicPlottingDivision[] = sortDivisionsForDanus(
@@ -41,20 +42,6 @@ export default async function PublicDanusPlottingPage() {
     full_name: m.full_name,
     division_id: m.division_id,
     danus_day: (m.danus_day as DanusDay | null) ?? null,
-  }));
-
-  const quotas: DanusDayQuotaRow[] = (quotasRes.data ?? []).map((q) => ({
-    id: q.id,
-    division_id: q.division_id,
-    day_of_week: q.day_of_week as DanusDay,
-    quota: Number(q.quota ?? 0),
-  }));
-
-  const menus: DanusDayMenuRow[] = (menusRes.data ?? []).map((m) => ({
-    day_of_week: m.day_of_week as DanusDay,
-    menu_name: m.menu_name,
-    notes: m.notes ?? null,
-    updated_at: m.updated_at,
   }));
 
   return (
@@ -109,7 +96,7 @@ export default async function PublicDanusPlottingPage() {
           <PublicDanusPlotting
             divisions={divisions}
             members={members}
-            quotas={quotas}
+            dailyQuotas={dailyQuotas}
             menus={menus}
           />
         )}
