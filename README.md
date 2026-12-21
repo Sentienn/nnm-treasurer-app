@@ -1,36 +1,30 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# NNM Treasurer App
 
-## Getting Started
+Aplikasi web manajemen keuangan dan operasional kepanitiaan **Nihon no Matsuri (NNM)** untuk menggantikan pencatatan manual berbasis spreadsheet.
 
-First, run the development server:
+## Fitur Utama
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- **Kas & Arus Keuangan**: Pencatatan kas masuk/keluar, setoran, pemasukan eksternal, pengeluaran/RAB, dan rekap laporan.
+- **Denda & Penyelesaian**: Pengelolaan tagihan/denda serta status penyelesaian.
+- **Modul Danus (`/danus`)**:
+  - **Modal & Menu Harian**: Pengaturan master makanan/produk, packaging, dan harga modal per hari (Senin–Jumat) dengan *snapshot* saat sesi dibuka.
+  - **Kuota Harian**: Pembatasan slot total per hari (Senin–Jumat).
+  - **Sesi & Absensi**: Pembukaan sesi baru (default paket Rp30.000, dukungan skema *Talangan / Bayar di Akhir*), pencatatan absensi/pembayaran (QRIS/Cash), serta kalkulasi modal, laba kotor, dan profit otomatis.
+  - **Responsif Mobile**: Mendukung tampilan mobile (*Card View*) dan *Night Mode*.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Tech Stack
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **Framework**: Next.js (App Router, TypeScript)
+- **Database & Auth**: Supabase
+- **Deployment**: Vercel
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Konfigurasi & Infrastruktur
 
-## Learn More
+- **Region**: Sesuaikan *Function Region* Vercel dengan region proyek Supabase agar latensi tetap rendah (contoh: `ap-northeast-1` / `hnd1`).
+- **Upload Bukti/Nota**: Batas ukuran file maksimal **200 KB**.
 
-To learn more about Next.js, take a look at the following resources:
+## Menjalankan di Lokal
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Install dependensi:
+   ```bash
+   npm install
