@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useState, useTransition } from "react";
+import dynamic from "next/dynamic";
 import {
   AlertCircle,
   Banknote,
@@ -37,7 +38,17 @@ import {
   inferDanusDayFromDate,
 } from "@/lib/danus-constants";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
-import { DanusScheduleTab } from "@/components/DanusScheduleTab";
+
+const DanusScheduleTab = dynamic(
+  () => import("@/components/DanusScheduleTab").then((m) => m.DanusScheduleTab),
+  {
+    loading: () => (
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 animate-pulse">
+        Memuat pengaturan jadwal, menu &amp; kuota Danus...
+      </div>
+    ),
+  }
+);
 import type {
   ActionResult,
   CashAccountRow,
@@ -294,7 +305,57 @@ function DivisionSummaryTable({
           </button>
         )}
       </div>
-      <div className="overflow-x-auto">
+      {/* Mobile Card View (< md) */}
+      <div className="block md:hidden divide-y divide-slate-100">
+        {groups.map((g) => {
+          const unpaidOrDebt = g.unpaidCount + g.debtCount;
+          const isSelected = selectedDivision === g.divisionName;
+          return (
+            <button
+              key={g.divisionName}
+              type="button"
+              onClick={() => onSelectDivision(isSelected ? "ALL" : g.divisionName)}
+              className={`w-full p-3.5 text-left transition ${
+                isSelected ? "bg-amber-50/80" : "hover:bg-slate-50"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-slate-900">{g.divisionName}</span>
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    unpaidOrDebt > 0
+                      ? "bg-rose-100 text-rose-700"
+                      : "bg-emerald-100 text-emerald-700"
+                  }`}
+                >
+                  {unpaidOrDebt > 0 ? `${unpaidOrDebt} belum` : "Lunas"}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-4 gap-2 text-[11px] text-slate-600 font-mono">
+                <div>
+                  <span className="text-slate-400 block font-sans text-[10px]">Peserta</span>
+                  {g.participants.length}
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-sans text-[10px]">Tunai</span>
+                  <span className="text-emerald-700 font-semibold">{g.cashCount}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-sans text-[10px]">QRIS</span>
+                  <span className="text-indigo-700 font-semibold">{g.qrisCount}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-sans text-[10px]">Ambil/Hgs</span>
+                  {g.takenCount}/{g.forfeitedCount}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop Table View (>= md) */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-slate-100 text-slate-500">
@@ -389,13 +450,36 @@ export function DanusManager({
   // Per-session division filter map
   const [sessionDivFilters, setSessionDivFilters] = useState<Record<string, string>>({});
 
+  const menuMap = useMemo(() => {
+    const map = new Map<DanusDay, DanusDayMenuRow>();
+    for (const m of menus) {
+      map.set(m.day_of_week, m);
+    }
+    return map;
+  }, [menus]);
+
+  function buildSuggestedTitle(day: DanusDay): string {
+    const menuRow = menus.find((m) => m.day_of_week === day);
+    if (!menuRow?.menu_name) {
+      return `Danus ${DANUS_DAY_LABELS[day]}`;
+    }
+    const suffix = menuRow.notes?.trim() ? ` (${menuRow.notes.trim()})` : "";
+    return `Danus ${DANUS_DAY_LABELS[day]} — ${menuRow.menu_name.trim()}${suffix}`.slice(0, 120);
+  }
+
   // New session form states
   const defaultDay = inferDanusDayFromDate(todayWib);
   const [sessionDay, setSessionDay] = useState<DanusDay>(defaultDay);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState<string>(() => buildSuggestedTitle(defaultDay));
   const [sessionDate, setSessionDate] = useState(todayWib);
   const [cutoffTime, setCutoffTime] = useState(danusSettings.danusCutoffTime || "10:00");
   const [unitPrice, setUnitPrice] = useState(String(danusSettings.danusUnitPrice));
+
+  function handleSelectSessionDay(day: DanusDay) {
+    setSessionDay(day);
+    setTitle(buildSuggestedTitle(day));
+    setUnitPrice(String(danusSettings.danusUnitPrice));
+  }
   const [lateFineAmount, setLateFineAmount] = useState(String(danusSettings.danusLateFine));
   const [capitalSource, setCapitalSource] = useState<DanusCapitalSource>("INTI_CASH");
   const [capitalAccountId, setCapitalAccountId] = useState(intiAccounts[0]?.id ?? "");
@@ -426,14 +510,6 @@ export function DanusManager({
     () => sessions.filter((s) => s.status === "CLOSED" || s.status === "CANCELLED"),
     [sessions]
   );
-
-  const menuMap = useMemo(() => {
-    const map = new Map<DanusDay, DanusDayMenuRow>();
-    for (const m of menus) {
-      map.set(m.day_of_week, m);
-    }
-    return map;
-  }, [menus]);
 
   // Active members scheduled on selected sessionDay
   const membersForSelectedDay = useMemo(
@@ -746,8 +822,8 @@ export function DanusManager({
                   <button
                     key={day}
                     type="button"
-                    onClick={() => setSessionDay(day)}
-                    className={`rounded-xl border p-3 text-left transition ${
+                    onClick={() => handleSelectSessionDay(day)}
+                    className={`rounded-xl border p-3 text-left transition cursor-pointer ${
                       active
                         ? "border-amber-600 bg-amber-50 ring-1 ring-amber-600"
                         : "border-slate-200 bg-white hover:border-amber-300"
@@ -783,6 +859,14 @@ export function DanusManager({
                 }`}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900"
               />
+              {menuMap.get(sessionDay)?.menu_name && (
+                <p className="mt-1 text-[11px] text-amber-800">
+                  Menu otomatis dari jadwal {DANUS_DAY_LABELS[sessionDay]}:{" "}
+                  <strong>{menuMap.get(sessionDay)?.menu_name}</strong> (harga default{" "}
+                  <span className="font-mono">{formatRupiah(danusSettings.danusUnitPrice)}</span>,
+                  tetap dapat diedit manual).
+                </p>
+              )}
             </div>
 
             <div>

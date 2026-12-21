@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/reference-cache";
 import { z } from "zod";
 import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -286,6 +287,8 @@ export async function updateSettingsAction(
     });
   }
 
+  revalidateTag(CACHE_TAGS.SETTINGS, { expire: 0 });
+  revalidateTag(CACHE_TAGS.DIVISIONS, { expire: 0 });
   revalidatePath("/settings");
   revalidatePath("/cash");
   revalidatePath("/expenses");

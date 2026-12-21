@@ -149,6 +149,8 @@ export default async function DashboardPage() {
           .from("fines_and_settlements")
           .select("adjusted_amount, paid_amount")
           .in("status", ["UNPAID", "PARTIAL"])
+          .eq("approval_status", "APPROVED")
+          .eq("fund_destination", "INTI")
       : Promise.resolve({ data: [], error: null }),
 
     user.role === "DIVISI"

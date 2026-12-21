@@ -235,7 +235,7 @@ export function DanusScheduleTab({
   }
 
   function handleConfirmClearPlotting() {
-    if (!hasDownloadedBackup || clearPhrase.trim() !== "CLEAR JADWAL" || hasOpenSessions) {
+    if (!hasDownloadedBackup || clearPhrase.trim() !== "HAPUS" || hasOpenSessions) {
       return;
     }
     startTransition(async () => {
@@ -683,13 +683,13 @@ export function DanusScheduleTab({
             {/* Step 2: Exact confirmation phrase */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-800">
-                Tahap 2: Ketik <code className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-800">CLEAR JADWAL</code> secara persis *
+                Tahap 2: Ketik kata <code className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-800">HAPUS</code> secara persis *
               </label>
               <input
                 type="text"
                 value={clearPhrase}
                 onChange={(e) => setClearPhrase(e.target.value)}
-                placeholder="CLEAR JADWAL"
+                placeholder="HAPUS"
                 autoComplete="off"
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900"
               />
@@ -708,14 +708,14 @@ export function DanusScheduleTab({
                 disabled={
                   isPending ||
                   !hasDownloadedBackup ||
-                  clearPhrase.trim() !== "CLEAR JADWAL" ||
+                  clearPhrase.trim() !== "HAPUS" ||
                   hasOpenSessions
                 }
                 onClick={handleConfirmClearPlotting}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                {isPending ? "Mereset..." : "Eksekusi Clear Jadwal"}
+                {isPending ? "Mereset..." : "Eksekusi Clear Plottingan"}
               </button>
             </div>
           </div>

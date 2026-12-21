@@ -2,6 +2,12 @@ import { ShoppingBag } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getDanusSettingsConfig } from "@/lib/settings-server";
+import {
+  getCachedDanusMenus,
+  getCachedDanusQuotas,
+  getCachedDivisions,
+  getCachedMembers,
+} from "@/lib/reference-cache";
 import { sortDivisionsForDanus } from "@/lib/danus-constants";
 import { DanusManager } from "@/components/DanusManager";
 import type {
@@ -25,13 +31,13 @@ export default async function DanusPage() {
 
   const [
     sessionsRes,
-    membersRes,
-    divisionsRes,
+    allMembers,
+    allDivisions,
     intiAccRes,
     danusAccRes,
     danusSettings,
-    quotasRes,
-    menusRes,
+    quotas,
+    menus,
   ] = await Promise.all([
     supabase
       .from("danus_sessions")
@@ -40,18 +46,8 @@ export default async function DanusPage() {
       )
       .order("created_at", { ascending: false })
       .limit(50),
-    supabase
-      .from("members")
-      .select(
-        "id, full_name, nim, division_id, status, danus_day, exited_at, created_at, division:divisions(id, name)"
-      )
-      .eq("status", "ACTIVE")
-      .order("full_name", { ascending: true }),
-    supabase
-      .from("divisions")
-      .select("id, name, rab_budget, is_active, created_at")
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
+    getCachedMembers(),
+    getCachedDivisions(),
     supabase
       .from("cash_accounts")
       .select(
@@ -69,8 +65,8 @@ export default async function DanusPage() {
       .eq("is_active", true)
       .order("name", { ascending: true }),
     getDanusSettingsConfig(),
-    supabase.from("danus_day_quotas").select("id, division_id, day_of_week, quota"),
-    supabase.from("danus_day_menus").select("day_of_week, menu_name, notes, updated_at"),
+    getCachedDanusQuotas(),
+    getCachedDanusMenus(),
   ]);
 
   const rawSessions = sessionsRes.data ?? [];
@@ -80,15 +76,39 @@ export default async function DanusPage() {
   const participantToSession = new Map<string, string>();
   const allParticipantIds: string[] = [];
 
-  if (sessionIds.length > 0) {
-    const { data: rawParticipants } = await supabase
-      .from("danus_participants")
-      .select(
-        "id, session_id, member_id, pickup_status, payment_status, payment_method, payment_account_id, amount_paid, fine_generated, member:members(id, full_name, nim, division_id, division:divisions(id, name))"
-      )
-      .in("session_id", sessionIds);
+  // Query participants & session-linked DANUS_DEBT / DANUS_LATE fines in parallel
+  interface LinkedFine {
+    id: string;
+    type: string;
+    reference_id: string | null;
+    danus_session_id: string | null;
+    payment_method: string | null;
+    adjusted_amount: number;
+    paid_amount: number;
+    status: string;
+  }
+  const finesBySession = new Map<string, LinkedFine[]>();
+  const seenFineIds = new Set<string>();
 
-    for (const row of rawParticipants ?? []) {
+  if (sessionIds.length > 0) {
+    const [participantsRes, bySessionRes] = await Promise.all([
+      supabase
+        .from("danus_participants")
+        .select(
+          "id, session_id, member_id, pickup_status, payment_status, payment_method, payment_account_id, amount_paid, fine_generated, member:members(id, full_name, nim, division_id, division:divisions(id, name))"
+        )
+        .in("session_id", sessionIds),
+      supabase
+        .from("fines_and_settlements")
+        .select(
+          "id, type, reference_id, danus_session_id, payment_method, adjusted_amount, paid_amount, status"
+        )
+        .in("type", ["DANUS_DEBT", "DANUS_LATE"])
+        .neq("status", "VOIDED")
+        .in("danus_session_id", sessionIds),
+    ]);
+
+    for (const row of participantsRes.data ?? []) {
       const rawMember = Array.isArray(row.member) ? row.member[0] ?? null : row.member ?? null;
       const memberDiv = rawMember
         ? Array.isArray(rawMember.division)
@@ -110,34 +130,10 @@ export default async function DanusPage() {
       participantToSession.set(row.id, row.session_id);
       allParticipantIds.push(row.id);
     }
-  }
 
-  // Query DANUS_DEBT & DANUS_LATE fines linked to these sessions (via danus_session_id or reference_id)
-  interface LinkedFine {
-    id: string;
-    type: string;
-    reference_id: string | null;
-    danus_session_id: string | null;
-    payment_method: string | null;
-    adjusted_amount: number;
-    paid_amount: number;
-    status: string;
-  }
-  const finesBySession = new Map<string, LinkedFine[]>();
-  const seenFineIds = new Set<string>();
-
-  if (sessionIds.length > 0) {
-    const [bySessionRes, byRefRes] = await Promise.all([
-      supabase
-        .from("fines_and_settlements")
-        .select(
-          "id, type, reference_id, danus_session_id, payment_method, adjusted_amount, paid_amount, status"
-        )
-        .in("type", ["DANUS_DEBT", "DANUS_LATE"])
-        .neq("status", "VOIDED")
-        .in("danus_session_id", sessionIds),
+    const byRefRes =
       allParticipantIds.length > 0
-        ? supabase
+        ? await supabase
             .from("fines_and_settlements")
             .select(
               "id, type, reference_id, danus_session_id, payment_method, adjusted_amount, paid_amount, status"
@@ -146,8 +142,7 @@ export default async function DanusPage() {
             .neq("status", "VOIDED")
             .is("danus_session_id", null)
             .in("reference_id", allParticipantIds)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
+        : { data: [], error: null };
 
     const combinedFines = [...(bySessionRes.data ?? []), ...(byRefRes.data ?? [])];
     for (const f of combinedFines) {
@@ -300,17 +295,10 @@ export default async function DanusPage() {
     };
   });
 
-  const activeMembers: MemberRow[] = (membersRes.data ?? []).map((m) => ({
-    ...m,
-    danus_day: (m.danus_day as DanusDay | null) ?? null,
-    division: Array.isArray(m.division) ? m.division[0] ?? null : m.division ?? null,
-  }));
+  const activeMembers: MemberRow[] = allMembers.filter((m) => m.status === "ACTIVE");
 
   const divisions: DivisionRow[] = sortDivisionsForDanus(
-    (divisionsRes.data ?? []).map((d) => ({
-      ...d,
-      rab_budget: Number(d.rab_budget ?? 0),
-    }))
+    allDivisions.filter((d) => d.is_active)
   );
 
   const intiAccounts: CashAccountRow[] = (intiAccRes.data ?? []).map((a) => ({
@@ -321,20 +309,6 @@ export default async function DanusPage() {
   const danusAccounts: CashAccountRow[] = (danusAccRes.data ?? []).map((a) => ({
     ...a,
     current_balance: Number(a.current_balance ?? 0),
-  }));
-
-  const quotas: DanusDayQuotaRow[] = (quotasRes.data ?? []).map((q) => ({
-    id: q.id,
-    division_id: q.division_id,
-    day_of_week: q.day_of_week as DanusDay,
-    quota: Number(q.quota ?? 0),
-  }));
-
-  const menus: DanusDayMenuRow[] = (menusRes.data ?? []).map((m) => ({
-    day_of_week: m.day_of_week as DanusDay,
-    menu_name: m.menu_name,
-    notes: m.notes ?? null,
-    updated_at: m.updated_at,
   }));
 
   const now = new Date();

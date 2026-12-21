@@ -21,6 +21,7 @@ import {
   HandCoins,
 } from "lucide-react";
 import { logoutAction } from "@/lib/actions/auth";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import type { SessionUser, UserRole } from "@/lib/types";
 
 interface NavItem {
@@ -181,6 +182,7 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                   isActive
                     ? "bg-[#181a63] text-white shadow-[2px_2px_0px_#84d4ea]"
@@ -216,15 +218,18 @@ export function AppShell({
             )}
           </div>
 
-          <form action={logoutAction}>
-            <button
-              type="submit"
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#181a63]/15 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-[#f43f8e]/10 hover:text-[#be185d] hover:border-[#f43f8e]/40 transition cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" />
-              Keluar
-            </button>
-          </form>
+          <div className="space-y-2">
+            <ThemeToggle />
+            <form action={logoutAction}>
+              <button
+                type="submit"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#181a63]/15 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-[#f43f8e]/10 hover:text-[#be185d] hover:border-[#f43f8e]/40 transition cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" />
+                Keluar
+              </button>
+            </form>
+          </div>
         </div>
       </aside>
 
@@ -253,16 +258,19 @@ export function AppShell({
             </div>
           </div>
 
-          <form action={logoutAction}>
-            <button
-              type="submit"
-              aria-label="Keluar"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#181a63]/15 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#f43f8e]/10 hover:text-[#be185d] hover:border-[#f43f8e]/40 transition"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Keluar</span>
-            </button>
-          </form>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <ThemeToggle compact />
+            <form action={logoutAction}>
+              <button
+                type="submit"
+                aria-label="Keluar"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#181a63]/15 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#f43f8e]/10 hover:text-[#be185d] hover:border-[#f43f8e]/40 transition"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Keluar</span>
+              </button>
+            </form>
+          </div>
         </div>
       </header>
 
@@ -298,6 +306,7 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition ${
                   visibleItems.length > 5 ? "min-w-[68px] shrink-0 px-2" : ""
                 } ${isActive ? "text-[#181a63] font-bold" : "text-slate-500 hover:text-[#2d5aa0]"}`}

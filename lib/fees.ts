@@ -158,6 +158,8 @@ export function calculateExitPreview(params: {
     (f) =>
       f.member_id === memberId &&
       f.type !== "EXIT_SETTLEMENT" &&
+      (f.approval_status ?? "APPROVED") === "APPROVED" &&
+      (f.fund_destination ?? "INTI") === "INTI" &&
       (f.status === "UNPAID" || f.status === "PARTIAL")
   );
   const unpaidFinesTotal = openFines.reduce(

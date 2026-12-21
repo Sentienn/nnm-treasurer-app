@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/reference-cache";
 import { z } from "zod";
 import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -142,6 +143,7 @@ export async function createMemberAction(
     reason: "Penambahan anggota baru organisasi",
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
   return { success: true, message: `Anggota "${data.full_name}" berhasil ditambahkan.` };
@@ -277,6 +279,7 @@ export async function bulkImportMembersAction(
     reason: `Impor massal ${insertedCount} anggota baru melalui halaman /members`,
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
 
@@ -382,6 +385,7 @@ export async function updateMemberAction(
     reason: "Perubahan data dasar anggota aktif",
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
   return { success: true, message: `Data anggota "${parsed.data.fullName}" berhasil diperbarui.` };
@@ -463,6 +467,7 @@ export async function createMemberWaiverAction(
     reason: data.reason,
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
   return {
@@ -508,6 +513,7 @@ export async function processMemberExitAction(
   const result = data as { grand_total?: number } | null;
   const grandTotal = Number(result?.grand_total ?? 0);
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
   revalidatePath("/fines");
@@ -632,6 +638,7 @@ export async function adjustExitSettlementAction(
     reason: parsed.data.reason,
   });
 
+  revalidateTag(CACHE_TAGS.MEMBERS, { expire: 0 });
   revalidatePath("/members");
   revalidatePath("/cash");
   return {

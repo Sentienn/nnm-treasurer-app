@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/reference-cache";
 import { z } from "zod";
 import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -83,6 +84,7 @@ export async function createDivisionAction(
     reason: "Penambahan master divisi baru",
   });
 
+  revalidateTag(CACHE_TAGS.DIVISIONS, { expire: 0 });
   revalidatePath("/divisions");
   return { success: true, message: `Divisi "${data.name}" berhasil ditambahkan.` };
 }
@@ -188,6 +190,7 @@ export async function updateDivisionAction(
     reason: parsed.data.reason,
   });
 
+  revalidateTag(CACHE_TAGS.DIVISIONS, { expire: 0 });
   revalidatePath("/divisions");
   revalidatePath("/expenses");
   return { success: true, message: `Divisi "${updated.name}" berhasil diperbarui.` };
@@ -239,6 +242,7 @@ export async function toggleDivisionStatusAction(
       (nextActive ? "Aktivasi kembali divisi" : "Penonaktifan divisi (soft-disable)"),
   });
 
+  revalidateTag(CACHE_TAGS.DIVISIONS, { expire: 0 });
   revalidatePath("/divisions");
   return {
     success: true,

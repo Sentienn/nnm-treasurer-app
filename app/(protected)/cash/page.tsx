@@ -2,6 +2,7 @@ import { ReceiptText } from "lucide-react";
 import { requireAuth } from "@/lib/auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getFeeSettingsConfig } from "@/lib/settings-server";
+import { getCachedDivisions, getCachedMembers } from "@/lib/reference-cache";
 import { CashManager } from "@/components/CashManager";
 import type {
   CashAccountRow,
@@ -17,14 +18,7 @@ export default async function CashPage() {
   const user = await requireAuth(["INTI", "DIVISI"]);
   const supabase = getSupabaseAdmin();
 
-  // Exclude EXITED/inactive members automatically from /cash billing list
-  let membersQuery = supabase
-    .from("members")
-    .select(
-      "id, full_name, nim, division_id, status, exited_at, created_at, division:divisions(id, name)"
-    )
-    .eq("status", "ACTIVE")
-    .order("full_name", { ascending: true });
+  const IMPOSSIBLE_UUID = "00000000-0000-0000-0000-000000000000";
 
   let accountsQuery = supabase
     .from("cash_accounts")
@@ -35,91 +29,97 @@ export default async function CashPage() {
     .order("wallet_group", { ascending: true })
     .order("name", { ascending: true });
 
+  let waiversQuery = supabase
+    .from("member_waivers")
+    .select(
+      "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at, member:members!inner(status, division_id)"
+    )
+    .eq("member.status", "ACTIVE")
+    .order("effective_from_month", { ascending: false });
+
+  let paymentsQuery = supabase
+    .from("member_payments")
+    .select(
+      "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, proof_image_path, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members!inner(id, full_name, nim, division_id, status, division:divisions(id, name)), cash_account:cash_accounts(id, name, wallet_group)"
+    )
+    .eq("member.status", "ACTIVE")
+    .in("fee_type", ["KAS_PLENO", "KAS_DIVISI", "SERAGAM"])
+    .order("created_at", { ascending: false })
+    .limit(1000);
+
   if (user.role === "DIVISI") {
     if (user.divisionId) {
-      membersQuery = membersQuery.eq("division_id", user.divisionId);
       accountsQuery = accountsQuery
         .eq("wallet_group", "DIVISI_WALLET")
         .eq("division_id", user.divisionId);
+      waiversQuery = waiversQuery.eq("member.division_id", user.divisionId);
+      paymentsQuery = paymentsQuery.eq("member.division_id", user.divisionId);
     } else {
-      membersQuery = membersQuery.eq("id", "00000000-0000-0000-0000-000000000000");
-      accountsQuery = accountsQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+      accountsQuery = accountsQuery.eq("id", IMPOSSIBLE_UUID);
+      waiversQuery = waiversQuery.eq("id", IMPOSSIBLE_UUID);
+      paymentsQuery = paymentsQuery.eq("id", IMPOSSIBLE_UUID);
     }
   } else {
     accountsQuery = accountsQuery.in("wallet_group", ["DIVISI_WALLET", "INTI_WALLET"]);
   }
 
-  const [membersRes, divisionsRes, accountsRes, settings] = await Promise.all([
-    membersQuery,
-    supabase
-      .from("divisions")
-      .select("id, name, rab_budget, kas_divisi_nominal, is_active, created_at")
-      .order("name", { ascending: true }),
-    accountsQuery,
-    getFeeSettingsConfig(),
-  ]);
-
-  const members: MemberRow[] = (membersRes.data ?? []).map((row) => ({
-    ...row,
-    division: Array.isArray(row.division) ? row.division[0] ?? null : row.division ?? null,
-  }));
-
-  const memberIds = members.map((m) => m.id);
-
-  let waivers: MemberWaiverRow[] = [];
-  let payments: MemberPaymentRow[] = [];
-
-  if (memberIds.length > 0) {
-    const [waiversRes, paymentsRes] = await Promise.all([
-      supabase
-        .from("member_waivers")
-        .select(
-          "id, member_id, fee_type, reduced_amount, effective_from_month, reason, created_by, created_at"
-        )
-        .in("member_id", memberIds)
-        .order("effective_from_month", { ascending: false }),
-      supabase
-        .from("member_payments")
-        .select(
-          "id, member_id, fee_type, period_month, amount, payment_method, cash_account_id, proof_image_path, status, settlement_batch_id, is_historical, recorded_by, void_reason, created_at, member:members(id, full_name, nim, division_id, division:divisions(id, name)), cash_account:cash_accounts(id, name, wallet_group)"
-        )
-        .in("member_id", memberIds)
-        .in("fee_type", ["KAS_PLENO", "KAS_DIVISI", "SERAGAM"])
-        .order("created_at", { ascending: false })
-        .limit(1000),
+  const [allMembers, divisions, accountsRes, settings, waiversRes, paymentsRes] =
+    await Promise.all([
+      getCachedMembers(),
+      getCachedDivisions(),
+      accountsQuery,
+      getFeeSettingsConfig(),
+      waiversQuery,
+      paymentsQuery,
     ]);
 
-    waivers = (waiversRes.data ?? []).map((w) => ({
-      ...w,
-      reduced_amount: Number(w.reduced_amount ?? 0),
-    }));
+  // Exclude EXITED/inactive members automatically & scope by role
+  const members: MemberRow[] = allMembers.filter((m) => {
+    if (m.status !== "ACTIVE") return false;
+    if (user.role === "DIVISI") {
+      return Boolean(user.divisionId && m.division_id === user.divisionId);
+    }
+    return true;
+  });
 
-    payments = (paymentsRes.data ?? []).map((p) => {
-      const rawMember = Array.isArray(p.member) ? p.member[0] ?? null : p.member ?? null;
-      const memberDiv = rawMember
-        ? Array.isArray(rawMember.division)
-          ? rawMember.division[0] ?? null
-          : rawMember.division ?? null
-        : null;
-      const rawAcc = Array.isArray(p.cash_account)
-        ? p.cash_account[0] ?? null
-        : p.cash_account ?? null;
-
-      return {
-        ...p,
-        amount: Number(p.amount ?? 0),
-        proof_image_path: p.proof_image_path ?? null,
-        member: rawMember ? { ...rawMember, division: memberDiv } : null,
-        cash_account: rawAcc,
-      };
-    });
-  }
-
-  const divisions: DivisionRow[] = (divisionsRes.data ?? []).map((d) => ({
-    ...d,
-    rab_budget: Number(d.rab_budget ?? 0),
-    kas_divisi_nominal: Number(d.kas_divisi_nominal ?? 0),
+  const waivers: MemberWaiverRow[] = (waiversRes.data ?? []).map((w) => ({
+    id: w.id,
+    member_id: w.member_id,
+    fee_type: w.fee_type,
+    reduced_amount: Number(w.reduced_amount ?? 0),
+    effective_from_month: w.effective_from_month,
+    reason: w.reason,
+    created_by: w.created_by,
+    created_at: w.created_at,
   }));
+
+  const payments: MemberPaymentRow[] = (paymentsRes.data ?? []).map((p) => {
+    const rawMember = Array.isArray(p.member) ? p.member[0] ?? null : p.member ?? null;
+    const memberDiv = rawMember
+      ? Array.isArray(rawMember.division)
+        ? rawMember.division[0] ?? null
+        : rawMember.division ?? null
+      : null;
+    const rawAcc = Array.isArray(p.cash_account)
+      ? p.cash_account[0] ?? null
+      : p.cash_account ?? null;
+
+    return {
+      ...p,
+      amount: Number(p.amount ?? 0),
+      proof_image_path: p.proof_image_path ?? null,
+      member: rawMember
+        ? {
+            id: rawMember.id,
+            full_name: rawMember.full_name,
+            nim: rawMember.nim,
+            division_id: rawMember.division_id,
+            division: memberDiv,
+          }
+        : null,
+      cash_account: rawAcc,
+    };
+  });
 
   const accounts: CashAccountRow[] = (accountsRes.data ?? []).map((a) => ({
     ...a,
@@ -143,9 +143,9 @@ export default async function CashPage() {
         </div>
       </div>
 
-      {membersRes.error && (
+      {paymentsRes.error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          Gagal memuat data kas anggota: {membersRes.error.message}
+          Gagal memuat data kas anggota: {paymentsRes.error.message}
         </div>
       )}
 
