@@ -16,6 +16,17 @@ export const DANUS_DAY_LABELS: Record<DanusDay, string> = {
   JUMAT: "Jumat",
 };
 
+export const LEGACY_DANUS_MENU_NOTE =
+  "Menu rencana dapat menyesuaikan ketersediaan supplier";
+
+export function normalizeDanusMenuNote(notes: string | null | undefined): string {
+  const trimmed = (notes ?? "").trim();
+  if (!trimmed || trimmed === LEGACY_DANUS_MENU_NOTE) {
+    return "";
+  }
+  return trimmed;
+}
+
 export const DANUS_DIVISION_ORDER = [
   "CO",
   "ACARA",

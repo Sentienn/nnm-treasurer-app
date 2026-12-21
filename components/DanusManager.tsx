@@ -48,8 +48,31 @@ const DanusScheduleTab = dynamic(
   () => import("@/components/DanusScheduleTab").then((m) => m.DanusScheduleTab),
   {
     loading: () => (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 animate-pulse">
-        Memuat pengaturan jadwal, menu &amp; kuota Danus...
+      <div
+        className="space-y-5 animate-pulse"
+        aria-busy="true"
+        aria-label="Memuat pengaturan jadwal, menu dan kuota Danus"
+      >
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+          <div className="h-5 w-64 rounded bg-slate-200" />
+          <div className="h-4 w-80 max-w-full rounded bg-slate-100" />
+          <div className="flex flex-wrap gap-2 pt-1">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-9 w-36 rounded-xl bg-slate-100" />
+            ))}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="h-5 w-56 rounded bg-slate-200" />
+            <div className="h-9 w-36 rounded-xl bg-slate-200" />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="h-28 rounded-xl bg-slate-100" />
+            ))}
+          </div>
+        </div>
       </div>
     ),
   }
@@ -59,8 +82,43 @@ const DanusModalMenuTab = dynamic(
   () => import("@/components/danus/DanusModalMenuTab").then((m) => m.DanusModalMenuTab),
   {
     loading: () => (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 animate-pulse">
-        Memuat master Modal &amp; Menu Harian Danus...
+      <div
+        className="space-y-4 animate-pulse"
+        aria-busy="true"
+        aria-label="Memuat master Modal dan Menu Harian Danus"
+      >
+        <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-2 flex-1">
+            <div className="h-5 w-64 rounded bg-slate-200" />
+            <div className="h-3.5 w-80 max-w-full rounded bg-slate-100" />
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="h-14 w-36 rounded-xl bg-amber-50" />
+            <div className="h-10 w-32 rounded-xl bg-slate-200" />
+          </div>
+        </div>
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div
+            key={i}
+            className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="h-6 w-20 rounded-lg bg-amber-100" />
+              <div className="h-5 w-32 rounded bg-slate-200" />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="h-10 rounded-xl bg-slate-100" />
+              <div className="h-10 rounded-xl bg-slate-100" />
+              <div className="h-10 rounded-xl bg-slate-100" />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div className="h-10 rounded-xl bg-slate-100" />
+              <div className="h-10 rounded-xl bg-slate-100" />
+              <div className="h-10 rounded-xl bg-slate-100" />
+              <div className="h-10 rounded-xl bg-slate-100" />
+            </div>
+          </div>
+        ))}
       </div>
     ),
   }

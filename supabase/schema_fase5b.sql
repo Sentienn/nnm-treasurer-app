@@ -368,14 +368,14 @@ JOIN public.divisions d
   ON UPPER(TRIM(d.name)) = q.div_name
 ON CONFLICT (division_id, day_of_week) DO NOTHING;
 
--- Seed awal menu harian Senin-Jumat — idempoten
+-- Seed awal menu harian Senin-Jumat — idempoten (default Catatan kosong)
 INSERT INTO public.danus_day_menus (day_of_week, menu_name, notes)
 VALUES
-  ('SENIN',  'Roti Goreng Sosis', 'Menu rencana dapat menyesuaikan ketersediaan supplier'),
-  ('SELASA', 'Soes Fla',          'Menu rencana dapat menyesuaikan ketersediaan supplier'),
-  ('RABU',   'Lontong Ayam',      'Menu rencana dapat menyesuaikan ketersediaan supplier'),
-  ('KAMIS',  'Lemper Kecil',      'Menu rencana dapat menyesuaikan ketersediaan supplier'),
-  ('JUMAT',  'Bolu Kukus',        'Menu rencana dapat menyesuaikan ketersediaan supplier')
+  ('SENIN',  'Roti Goreng Sosis', NULL),
+  ('SELASA', 'Soes Fla',          NULL),
+  ('RABU',   'Lontong Ayam',      NULL),
+  ('KAMIS',  'Lemper Kecil',      NULL),
+  ('JUMAT',  'Bolu Kukus',        NULL)
 ON CONFLICT (day_of_week) DO NOTHING;
 
 -- ============================================================================

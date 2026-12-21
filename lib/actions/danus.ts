@@ -7,7 +7,11 @@ import { requireActionAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { formatRupiah } from "@/lib/format";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { DANUS_DAYS, DANUS_DAY_LABELS } from "@/lib/danus-constants";
+import {
+  DANUS_DAYS,
+  DANUS_DAY_LABELS,
+  normalizeDanusMenuNote,
+} from "@/lib/danus-constants";
 import type {
   ActionResult,
   DanusDay,
@@ -596,9 +600,20 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : fallback;
   };
 
+  const supabase = getSupabaseAdmin();
+  const { data: existingMenus } = await supabase
+    .from("danus_day_menus")
+    .select(
+      "day_of_week, product_default_qty, product_unit_cost, packaging_name, packaging_default_qty, packaging_unit_cost"
+    );
+
+  const existingByDay = new Map(
+    (existingMenus ?? []).map((row) => [row.day_of_week as DanusDay, row])
+  );
+
   for (const day of DANUS_DAYS) {
     const menuName = String(formData.get(`menu_name_${day}`) ?? "").trim();
-    const notes = String(formData.get(`menu_notes_${day}`) ?? "").trim() || null;
+    const notes = normalizeDanusMenuNote(String(formData.get(`menu_notes_${day}`) ?? "")) || null;
     if (menuName.length < 2) {
       return {
         success: false,
@@ -606,17 +621,28 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
       };
     }
 
-    const hasModalFields = formData.has(`product_qty_${day}`) || formData.has(`product_cost_${day}`);
-    const productDefaultQty = hasModalFields ? parseNonNeg(formData.get(`product_qty_${day}`), 0) : 0;
-    const productUnitCost = hasModalFields ? parseNonNeg(formData.get(`product_cost_${day}`), 0) : 0;
-    const packagingName =
-      String(formData.get(`packaging_name_${day}`) ?? "Box").trim() || "Box";
+    const existing = existingByDay.get(day);
+    const hasModalFields =
+      formData.has(`product_qty_${day}`) ||
+      formData.has(`product_cost_${day}`) ||
+      formData.has(`packaging_qty_${day}`) ||
+      formData.has(`packaging_cost_${day}`);
+
+    const productDefaultQty = hasModalFields
+      ? parseNonNeg(formData.get(`product_qty_${day}`), 0)
+      : Number(existing?.product_default_qty ?? 0);
+    const productUnitCost = hasModalFields
+      ? parseNonNeg(formData.get(`product_cost_${day}`), 0)
+      : Number(existing?.product_unit_cost ?? 0);
+    const packagingName = hasModalFields
+      ? String(formData.get(`packaging_name_${day}`) ?? "Box").trim() || "Box"
+      : (existing?.packaging_name ?? "").trim() || "Box";
     const packagingDefaultQty = hasModalFields
       ? parseNonNeg(formData.get(`packaging_qty_${day}`), 0)
-      : 0;
+      : Number(existing?.packaging_default_qty ?? 0);
     const packagingUnitCost = hasModalFields
       ? parseNonNeg(formData.get(`packaging_cost_${day}`), 0)
-      : 0;
+      : Number(existing?.packaging_unit_cost ?? 0);
 
     rows.push({
       day_of_week: day,
@@ -631,7 +657,6 @@ export async function saveDanusMenusAction(formData: FormData): Promise<ActionRe
     });
   }
 
-  const supabase = getSupabaseAdmin();
   const { error } = await supabase
     .from("danus_day_menus")
     .upsert(rows, { onConflict: "day_of_week" });
@@ -799,6 +824,38 @@ export async function saveDanusQuotasAction(formData: FormData): Promise<ActionR
   }
 
   const supabase = getSupabaseAdmin();
+  const { data: assignedMembers, error: assignedErr } = await supabase
+    .from("members")
+    .select("danus_day")
+    .eq("status", "ACTIVE")
+    .not("danus_day", "is", null);
+
+  if (assignedErr) {
+    return {
+      success: false,
+      error: `Gagal memvalidasi jumlah anggota terdaftar: ${assignedErr.message}`,
+    };
+  }
+
+  const assignedCountByDay = new Map<DanusDay, number>();
+  for (const row of assignedMembers ?? []) {
+    const d = row.danus_day as DanusDay | null;
+    if (d && DANUS_DAYS.includes(d)) {
+      assignedCountByDay.set(d, (assignedCountByDay.get(d) ?? 0) + 1);
+    }
+  }
+
+  for (const day of DANUS_DAYS) {
+    const quota = auditSummary[day] ?? 0;
+    const assignedCount = assignedCountByDay.get(day) ?? 0;
+    if (quota < assignedCount) {
+      return {
+        success: false,
+        error: `Kuota hari ${DANUS_DAY_LABELS[day]} (${quota}) tidak boleh lebih kecil dari jumlah anggota yang sudah terdaftar (${assignedCount} orang).`,
+      };
+    }
+  }
+
   const { error } = await supabase
     .from("app_settings")
     .upsert(upsertRows, { onConflict: "key" });

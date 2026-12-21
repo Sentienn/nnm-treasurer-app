@@ -1,5 +1,6 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
+import { normalizeDanusMenuNote } from "@/lib/danus-constants";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type {
   DanusDay,
@@ -80,10 +81,10 @@ export const getCachedDanusMenus = unstable_cache(
     return (data ?? []).map((m) => ({
       day_of_week: m.day_of_week as DanusDay,
       menu_name: m.menu_name,
-      notes: m.notes ?? null,
+      notes: normalizeDanusMenuNote(m.notes) || null,
       product_default_qty: Number(m.product_default_qty ?? 0),
       product_unit_cost: Number(m.product_unit_cost ?? 0),
-      packaging_name: m.packaging_name ?? "Box",
+      packaging_name: (m.packaging_name ?? "").trim() || "Box",
       packaging_default_qty: Number(m.packaging_default_qty ?? 0),
       packaging_unit_cost: Number(m.packaging_unit_cost ?? 0),
       updated_at: m.updated_at,

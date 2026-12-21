@@ -1,9 +1,13 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { Calculator, Save, UtensilsCrossed } from "lucide-react";
 import { saveDanusMenusAction } from "@/lib/actions/danus";
-import { DANUS_DAYS, DANUS_DAY_LABELS } from "@/lib/danus-constants";
+import {
+  DANUS_DAYS,
+  DANUS_DAY_LABELS,
+  normalizeDanusMenuNote,
+} from "@/lib/danus-constants";
 import { formatRupiah } from "@/lib/format";
 import type { ActionResult, DanusDay, DanusDayMenuRow } from "@/lib/types";
 
@@ -27,26 +31,56 @@ function toInt(val: string): number {
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
 }
 
+function buildDraftsFromMenus(menus: DanusDayMenuRow[]): Record<DanusDay, DayModalDraft> {
+  const map = new Map(menus.map((m) => [m.day_of_week, m]));
+  const result = {} as Record<DanusDay, DayModalDraft>;
+  for (const day of DANUS_DAYS) {
+    const existing = map.get(day);
+    result[day] = {
+      menuName: existing?.menu_name ?? "",
+      notes: normalizeDanusMenuNote(existing?.notes),
+      productQty: String(existing?.product_default_qty ?? 0),
+      productUnitCost: String(existing?.product_unit_cost ?? 0),
+      packagingName: (existing?.packaging_name ?? "").trim() || "Box",
+      packagingQty: String(existing?.packaging_default_qty ?? 0),
+      packagingUnitCost: String(existing?.packaging_unit_cost ?? 0),
+    };
+  }
+  return result;
+}
+
 export function DanusModalMenuTab({ menus, onFeedback }: DanusModalMenuTabProps) {
   const [isPending, startTransition] = useTransition();
 
-  const [drafts, setDrafts] = useState<Record<DanusDay, DayModalDraft>>(() => {
-    const map = new Map(menus.map((m) => [m.day_of_week, m]));
-    const initial = {} as Record<DanusDay, DayModalDraft>;
-    for (const day of DANUS_DAYS) {
-      const existing = map.get(day);
-      initial[day] = {
-        menuName: existing?.menu_name ?? "",
-        notes: existing?.notes ?? "",
-        productQty: String(existing?.product_default_qty ?? 0),
-        productUnitCost: String(existing?.product_unit_cost ?? 0),
-        packagingName: existing?.packaging_name ?? "Box",
-        packagingQty: String(existing?.packaging_default_qty ?? 0),
-        packagingUnitCost: String(existing?.packaging_unit_cost ?? 0),
-      };
-    }
-    return initial;
-  });
+  const [drafts, setDrafts] = useState<Record<DanusDay, DayModalDraft>>(() =>
+    buildDraftsFromMenus(menus)
+  );
+
+  const menusSignature = useMemo(
+    () =>
+      JSON.stringify(
+        DANUS_DAYS.map((day) => {
+          const m = menus.find((item) => item.day_of_week === day);
+          return m
+            ? [
+                m.menu_name,
+                normalizeDanusMenuNote(m.notes),
+                m.product_default_qty,
+                m.product_unit_cost,
+                m.packaging_name,
+                m.packaging_default_qty,
+                m.packaging_unit_cost,
+              ]
+            : null;
+        })
+      ),
+    [menus]
+  );
+
+  useEffect(() => {
+    setDrafts(buildDraftsFromMenus(menus));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menusSignature]);
 
   const daySubtotals = useMemo(() => {
     const result = {} as Record<DanusDay, { prod: number; pack: number; total: number }>;
@@ -157,102 +191,106 @@ export function DanusModalMenuTab({ menus, onFeedback }: DanusModalMenuTabProps)
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                {/* Item Makanan / Produk */}
-                <div className="md:col-span-3">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Nama Makanan / Produk *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={120}
-                    value={d.menuName}
-                    onChange={(e) => updateField(day, "menuName", e.target.value)}
-                    placeholder="Contoh: Risoles Mayo"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Qty
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={d.productQty}
-                    onChange={(e) => updateField(day, "productQty", e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Harga Satuan (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={d.productUnitCost}
-                    onChange={(e) => updateField(day, "productUnitCost", e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
-                  />
+              <div className="space-y-3">
+                {/* Baris 1: Item Makanan / Produk */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-6">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Nama Makanan / Produk *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={d.menuName}
+                      onChange={(e) => updateField(day, "menuName", e.target.value)}
+                      placeholder="Contoh: Risoles Mayo"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Qty Produk
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={d.productQty}
+                      onChange={(e) => updateField(day, "productQty", e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Harga Satuan Produk (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={d.productUnitCost}
+                      onChange={(e) => updateField(day, "productUnitCost", e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
+                    />
+                  </div>
                 </div>
 
-                {/* Item Packaging */}
-                <div className="md:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Item Packaging
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={d.packagingName}
-                    onChange={(e) => updateField(day, "packagingName", e.target.value)}
-                    placeholder="Box"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Qty
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={d.packagingQty}
-                    onChange={(e) => updateField(day, "packagingQty", e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Harga Satuan (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={d.packagingUnitCost}
-                    onChange={(e) => updateField(day, "packagingUnitCost", e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Catatan
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={d.notes}
-                    onChange={(e) => updateField(day, "notes", e.target.value)}
-                    placeholder="Opsional"
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
-                  />
+                {/* Baris 2: Item Packaging & Catatan */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Item Packaging
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={d.packagingName}
+                      onChange={(e) => updateField(day, "packagingName", e.target.value)}
+                      placeholder="Box"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Qty Packaging
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={d.packagingQty}
+                      onChange={(e) => updateField(day, "packagingQty", e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Harga Satuan Packaging (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={d.packagingUnitCost}
+                      onChange={(e) => updateField(day, "packagingUnitCost", e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Catatan
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={d.notes}
+                      onChange={(e) => updateField(day, "notes", e.target.value)}
+                      placeholder="Opsional"
+                      className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

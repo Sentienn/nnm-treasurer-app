@@ -13,6 +13,35 @@ ALTER TABLE public.danus_day_menus
   ADD COLUMN IF NOT EXISTS packaging_default_qty INT NOT NULL DEFAULT 0 CHECK (packaging_default_qty >= 0),
   ADD COLUMN IF NOT EXISTS packaging_unit_cost BIGINT NOT NULL DEFAULT 0 CHECK (packaging_unit_cost >= 0);
 
+-- Pastikan 5 baris master Senin–Jumat konsisten dengan skema Fase 8 (tanpa menimpa data existing)
+INSERT INTO public.danus_day_menus (
+  day_of_week,
+  menu_name,
+  notes,
+  product_default_qty,
+  product_unit_cost,
+  packaging_name,
+  packaging_default_qty,
+  packaging_unit_cost
+)
+VALUES
+  ('SENIN',  'Roti Goreng Sosis', NULL, 0, 0, 'Box', 0, 0),
+  ('SELASA', 'Soes Fla',          NULL, 0, 0, 'Box', 0, 0),
+  ('RABU',   'Lontong Ayam',      NULL, 0, 0, 'Box', 0, 0),
+  ('KAMIS',  'Lemper Kecil',      NULL, 0, 0, 'Box', 0, 0),
+  ('JUMAT',  'Bolu Kukus',        NULL, 0, 0, 'Box', 0, 0)
+ON CONFLICT (day_of_week) DO NOTHING;
+
+-- Kosongkan catatan bawaan lama (tidak menyentuh catatan kustom yang diisi pengurus)
+UPDATE public.danus_day_menus
+SET notes = NULL
+WHERE TRIM(COALESCE(notes, '')) = 'Menu rencana dapat menyesuaikan ketersediaan supplier';
+
+-- Pastikan packaging_name tidak kosong
+UPDATE public.danus_day_menus
+SET packaging_name = 'Box'
+WHERE TRIM(COALESCE(packaging_name, '')) = '';
+
 -- 2. Perluas tabel danus_sessions untuk snapshot rincian modal, skema bayar, dan link nota/bukti
 ALTER TABLE public.danus_sessions
   ADD COLUMN IF NOT EXISTS product_name TEXT NULL,

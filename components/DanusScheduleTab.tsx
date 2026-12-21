@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Lock,
+  RefreshCw,
   Save,
   Search,
   Trash2,
@@ -23,7 +24,11 @@ import {
   toggleDanusPlottingOpenAction,
   updateMemberDanusDayAction,
 } from "@/lib/actions/danus";
-import { DANUS_DAYS, DANUS_DAY_LABELS } from "@/lib/danus-constants";
+import {
+  DANUS_DAYS,
+  DANUS_DAY_LABELS,
+  normalizeDanusMenuNote,
+} from "@/lib/danus-constants";
 import { downloadXlsxFile } from "@/lib/xlsx";
 import type {
   ActionResult,
@@ -99,10 +104,83 @@ export function DanusScheduleTab({
     return map;
   }, [activeMembers]);
 
-  const weeklyQuotaTotal = useMemo(
-    () => DANUS_DAYS.reduce((sum, day) => sum + (dailyQuotas[day] ?? 0), 0),
+  // Controlled quota drafts:
+  // - Never overwrite a positive DB quota on render.
+  // - Only prefill from Qty Produk as default if the saved DB quota is empty/0 AND Qty Produk > 0.
+  const buildInitialQuotaDrafts = () => {
+    const next = {} as Record<DanusDay, string>;
+    for (const day of DANUS_DAYS) {
+      const savedQuota = dailyQuotas[day] ?? 0;
+      const prodQty = menuMap.get(day)?.product_default_qty ?? 0;
+      const assigned = dayAssignedMap.get(day) ?? 0;
+      if (savedQuota > 0) {
+        next[day] = String(savedQuota);
+      } else if (prodQty > 0) {
+        next[day] = String(Math.max(prodQty, assigned));
+      } else {
+        next[day] = String(savedQuota);
+      }
+    }
+    return next;
+  };
+
+  const [quotaDrafts, setQuotaDrafts] = useState<Record<DanusDay, string>>(buildInitialQuotaDrafts);
+
+  const dailyQuotasSignature = useMemo(
+    () => JSON.stringify(DANUS_DAYS.map((day) => dailyQuotas[day] ?? 0)),
     [dailyQuotas]
   );
+
+  useEffect(() => {
+    setQuotaDrafts((prev) => {
+      const next = { ...prev };
+      for (const day of DANUS_DAYS) {
+        const savedQuota = dailyQuotas[day] ?? 0;
+        const prodQty = menuMap.get(day)?.product_default_qty ?? 0;
+        const assigned = dayAssignedMap.get(day) ?? 0;
+        if (savedQuota > 0) {
+          next[day] = String(savedQuota);
+        } else if (prodQty > 0 && (!prev[day] || Number(prev[day]) === 0)) {
+          next[day] = String(Math.max(prodQty, assigned));
+        } else {
+          next[day] = String(savedQuota);
+        }
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dailyQuotasSignature]);
+
+  const hasAnyProductDefaultQty = useMemo(
+    () => DANUS_DAYS.some((day) => (menuMap.get(day)?.product_default_qty ?? 0) > 0),
+    [menuMap]
+  );
+
+  const weeklyQuotaTotal = useMemo(
+    () =>
+      DANUS_DAYS.reduce((sum, day) => {
+        const n = Number(quotaDrafts[day]);
+        return sum + (Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0);
+      }, 0),
+    [quotaDrafts]
+  );
+
+  const quotaValidationErrors = useMemo(() => {
+    const errors = {} as Partial<Record<DanusDay, string>>;
+    for (const day of DANUS_DAYS) {
+      const raw = (quotaDrafts[day] ?? "").trim();
+      const parsed = Number(raw);
+      const assigned = dayAssignedMap.get(day) ?? 0;
+      if (raw === "" || !Number.isInteger(parsed) || parsed < 0 || parsed > 5000) {
+        errors[day] = "Masukkan bilangan bulat 0–5000.";
+      } else if (parsed < assigned) {
+        errors[day] = `Minimal ${assigned} (sesuai anggota terdaftar).`;
+      }
+    }
+    return errors;
+  }, [quotaDrafts, dayAssignedMap]);
+
+  const hasQuotaValidationError = Object.keys(quotaValidationErrors).length > 0;
 
   // Keep `quotas` prop referenced for backwards compatibility
   void quotas;
@@ -208,9 +286,60 @@ export function DanusScheduleTab({
     });
   }
 
+  function handleApplyProductQtyAsDefault() {
+    if (!hasAnyProductDefaultQty) {
+      onFeedback({
+        success: false,
+        error:
+          'Belum ada "Qty Produk" > 0 pada tab Modal & Menu Harian. Isi Qty Produk terlebih dahulu.',
+      });
+      return;
+    }
+
+    const clampedDays: string[] = [];
+    setQuotaDrafts((prev) => {
+      const next = { ...prev };
+      for (const day of DANUS_DAYS) {
+        const prodQty = menuMap.get(day)?.product_default_qty ?? 0;
+        const assigned = dayAssignedMap.get(day) ?? 0;
+        if (prodQty > 0) {
+          if (prodQty < assigned) {
+            clampedDays.push(`${DANUS_DAY_LABELS[day]} (min ${assigned})`);
+            next[day] = String(assigned);
+          } else {
+            next[day] = String(prodQty);
+          }
+        }
+      }
+      return next;
+    });
+
+    const clampNote =
+      clampedDays.length > 0
+        ? ` Hari ${clampedDays.join(", ")} disesuaikan ke jumlah anggota terdaftar.`
+        : "";
+    onFeedback({
+      success: true,
+      message: `Draft kuota harian diisi dari Qty Produk.${clampNote} Anda masih dapat mengedit manual sebelum menekan "Simpan Kuota Harian".`,
+    });
+  }
+
   function handleSaveQuotas(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
+    for (const day of DANUS_DAYS) {
+      const err = quotaValidationErrors[day];
+      if (err) {
+        onFeedback({
+          success: false,
+          error: `Kuota hari ${DANUS_DAY_LABELS[day]} tidak valid: ${err}`,
+        });
+        return;
+      }
+    }
+    const fd = new FormData();
+    for (const day of DANUS_DAYS) {
+      fd.set(`daily_quota_${day}`, (quotaDrafts[day] ?? "0").trim());
+    }
     startTransition(async () => {
       const res = await saveDanusQuotasAction(fd);
       onFeedback(res);
@@ -388,8 +517,8 @@ export function DanusScheduleTab({
                   <input
                     type="text"
                     name={`menu_notes_${day}`}
-                    defaultValue={existing?.notes ?? ""}
-                    placeholder="Keterangan supplier..."
+                    defaultValue={normalizeDanusMenuNote(existing?.notes)}
+                    placeholder="Opsional"
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
                   />
                 </div>
@@ -415,25 +544,49 @@ export function DanusScheduleTab({
               <strong className="font-mono text-slate-800">{weeklyQuotaTotal} slot</strong>.
             </p>
           </div>
-          <button
-            type="submit"
-            disabled={isPending}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Simpan Kuota Harian
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isPending || !hasAnyProductDefaultQty}
+              onClick={handleApplyProductQtyAsDefault}
+              title={
+                hasAnyProductDefaultQty
+                  ? "Isi draft kuota harian dari Qty Produk (tetap bisa diedit manual)"
+                  : "Isi Qty Produk > 0 di tab Modal & Menu Harian terlebih dahulu"
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Pakai Qty Produk sebagai default
+            </button>
+            <button
+              type="submit"
+              disabled={isPending || hasQuotaValidationError}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Simpan Kuota Harian
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
           {DANUS_DAYS.map((day) => {
-            const q = dailyQuotas[day] ?? 0;
+            const draftVal = quotaDrafts[day] ?? "0";
+            const parsedDraft = Number(draftVal);
+            const q = Number.isFinite(parsedDraft) && parsedDraft >= 0 ? Math.trunc(parsedDraft) : 0;
             const assigned = dayAssignedMap.get(day) ?? 0;
+            const prodQty = menuMap.get(day)?.product_default_qty ?? 0;
+            const dayError = quotaValidationErrors[day];
             const isFull = q > 0 && assigned >= q;
             return (
               <div
                 key={day}
-                className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-2"
+                className={`rounded-xl border p-3.5 space-y-2 ${
+                  dayError
+                    ? "border-rose-300 bg-rose-50/50"
+                    : "border-slate-200 bg-slate-50/50"
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wide text-amber-800">
@@ -457,17 +610,33 @@ export function DanusScheduleTab({
                   <input
                     type="number"
                     name={`daily_quota_${day}`}
-                    min={0}
+                    min={assigned}
                     max={5000}
                     step={1}
-                    defaultValue={q}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                    value={draftVal}
+                    onChange={(e) =>
+                      setQuotaDrafts((prev) => ({ ...prev, [day]: e.target.value }))
+                    }
+                    className={`w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900 ${
+                      dayError ? "border-rose-400 focus:outline-rose-500" : "border-slate-300"
+                    }`}
                   />
                 </div>
 
-                <p className="font-mono text-[11px] text-slate-600">
-                  Terisi <strong>{assigned}</strong> / {q} orang
-                </p>
+                {dayError ? (
+                  <p className="text-[11px] font-semibold text-rose-700">{dayError}</p>
+                ) : (
+                  <div className="space-y-0.5">
+                    <p className="font-mono text-[11px] text-slate-600">
+                      Terisi <strong>{assigned}</strong> / {q} orang
+                    </p>
+                    {prodQty > 0 && (
+                      <p className="font-mono text-[10px] text-amber-800">
+                        Qty Produk: {prodQty}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
