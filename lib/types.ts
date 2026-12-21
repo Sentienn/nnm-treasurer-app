@@ -241,8 +241,15 @@ export interface DanusDayMenuRow {
   day_of_week: DanusDay;
   menu_name: string;
   notes: string | null;
+  product_default_qty: number;
+  product_unit_cost: number;
+  packaging_name: string;
+  packaging_default_qty: number;
+  packaging_unit_cost: number;
   updated_at: string;
 }
+
+export type DanusCapitalPaymentScheme = "BAYAR_LANGSUNG" | "TALANGAN_AKHIR";
 
 export type ExpenseTxType =
   | "OPENING_BALANCE"
@@ -321,6 +328,15 @@ export interface DanusSessionRow {
   capital_amount: number;
   product_capital_amount?: number;
   packaging_capital_amount?: number;
+  product_name?: string | null;
+  product_qty?: number;
+  product_unit_cost?: number;
+  packaging_name?: string | null;
+  packaging_qty?: number;
+  packaging_unit_cost?: number;
+  capital_payment_scheme?: DanusCapitalPaymentScheme;
+  capital_settled_at?: string | null;
+  receipt_url?: string | null;
   capital_owner_name: string | null;
   total_gross_revenue: number;
   capital_reimbursed: number;

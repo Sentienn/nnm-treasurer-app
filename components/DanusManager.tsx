@@ -8,6 +8,8 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  ExternalLink,
+  Link2,
   Lock,
   PackageCheck,
   PackageX,
@@ -17,6 +19,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Users,
+  UtensilsCrossed,
   Wallet,
   X,
   XCircle,
@@ -28,8 +31,10 @@ import {
   createDanusSessionAction,
   emergencyUpdateDanusCutoffAction,
   recordDanusPaymentAction,
+  settleDanusCapitalAction,
   switchDanusPaymentMethodAction,
   updateDanusPickupAction,
+  updateDanusSessionReceiptAction,
 } from "@/lib/actions/danus";
 import {
   DANUS_DAYS,
@@ -45,6 +50,17 @@ const DanusScheduleTab = dynamic(
     loading: () => (
       <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 animate-pulse">
         Memuat pengaturan jadwal, menu &amp; kuota Danus...
+      </div>
+    ),
+  }
+);
+
+const DanusModalMenuTab = dynamic(
+  () => import("@/components/danus/DanusModalMenuTab").then((m) => m.DanusModalMenuTab),
+  {
+    loading: () => (
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 animate-pulse">
+        Memuat master Modal &amp; Menu Harian Danus...
       </div>
     ),
   }
@@ -77,6 +93,7 @@ interface DanusManagerProps {
   intiAccounts: CashAccountRow[];
   danusAccounts: CashAccountRow[];
   quotas: DanusDayQuotaRow[];
+  dailyQuotas: Record<DanusDay, number>;
   menus: DanusDayMenuRow[];
 }
 
@@ -162,7 +179,17 @@ function groupParticipantsByDivision(
   });
 }
 
-function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
+function SessionFinanceCards({
+  session,
+  onSettleCapital,
+  onEditReceipt,
+  isBusy,
+}: {
+  session: DanusSessionRow;
+  onSettleCapital?: (session: DanusSessionRow) => void;
+  onEditReceipt?: (session: DanusSessionRow) => void;
+  isBusy?: boolean;
+}) {
   const summary = session.financeSummary;
   const realizedRevenue = summary?.realizedRevenueTotal ?? session.total_gross_revenue;
   const cashAmt = summary?.cashRevenueAmount ?? 0;
@@ -171,7 +198,20 @@ function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
   const qrisCnt = summary?.qrisPackageCount ?? 0;
   const legacyAmt = summary?.unspecifiedRevenueAmount ?? 0;
   const legacyCnt = summary?.unspecifiedPackageCount ?? 0;
-  const netProfit = summary?.netRealizedProfit ?? realizedRevenue - session.capital_amount;
+
+  const prodQty = session.product_qty ?? 0;
+  const prodCost = session.product_unit_cost ?? 0;
+  const packQty = session.packaging_qty ?? 0;
+  const packCost = session.packaging_unit_cost ?? 0;
+  const snapshotTotalModal = prodQty * prodCost + packQty * packCost;
+  const totalModal = snapshotTotalModal > 0 ? snapshotTotalModal : session.capital_amount;
+
+  const netProfit = realizedRevenue - totalModal;
+
+  const isTalanganBelumLunas =
+    (session.capital_payment_scheme ?? "TALANGAN_AKHIR") === "TALANGAN_AKHIR" &&
+    !session.capital_settled_at &&
+    session.status !== "CANCELLED";
 
   const debtUnpaidCnt = summary?.debtUnpaidCount ?? 0;
   const debtUnpaidAmt = summary?.debtUnpaidAmount ?? 0;
@@ -180,42 +220,115 @@ function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
   const lateUnpaidAmt = summary?.lateFineUnpaidAmount ?? 0;
   const latePaidCnt = summary?.lateFinePaidCount ?? 0;
 
+  // Denda / belum bayar per divisi (langsung dari absensi peserta sesi)
+  const divisionIssueCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of session.participants) {
+      if (p.payment_status === "UNPAID" || p.payment_status === "DEBT" || p.fine_generated) {
+        const divName = p.member?.division?.name ?? "Lainnya";
+        map.set(divName, (map.get(divName) ?? 0) + 1);
+      }
+    }
+    return Array.from(map.entries()).sort(
+      (a, b) => getDivisionOrderIndex(a[0]) - getDivisionOrderIndex(b[0])
+    );
+  }, [session.participants]);
+
   return (
     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-      {/* 1. Modal Sesi */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
-        <p className="text-[11px] font-semibold text-slate-500">1. Modal Sesi</p>
+      {/* 1. Total Modal (Snapshot Produk + Packaging + Status Bayar + Link Nota) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <p className="text-[11px] font-semibold text-slate-500">1. Total Modal</p>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              isTalanganBelumLunas
+                ? "bg-amber-100 text-amber-900"
+                : "bg-emerald-100 text-emerald-800"
+            }`}
+          >
+            {isTalanganBelumLunas
+              ? "Talangan · Belum Lunas"
+              : session.capital_payment_scheme === "BAYAR_LANGSUNG"
+                ? "Bayar Langsung"
+                : "Modal Lunas"}
+          </span>
+        </div>
+
         <p className="font-mono text-base font-bold text-slate-900">
-          {formatRupiah(session.capital_amount)}
+          {formatRupiah(totalModal)}
         </p>
-        <p className="text-[11px] text-slate-500 truncate">
-          {session.capital_source === "INTI_CASH"
-            ? `Kas Inti: ${session.capital_account?.name ?? "-"}`
-            : `Talangan: ${session.capital_owner_name ?? "-"}`}
-        </p>
-        {((session.product_capital_amount ?? 0) > 0 ||
-          (session.packaging_capital_amount ?? 0) > 0) && (
-          <p className="text-[10px] font-mono text-slate-400">
-            Produk {formatRupiah(session.product_capital_amount ?? 0)} + Box{" "}
-            {formatRupiah(session.packaging_capital_amount ?? 0)}
-          </p>
+
+        {snapshotTotalModal > 0 ? (
+          <div className="space-y-0.5 text-[10px] font-mono text-slate-500">
+            <p className="truncate">
+              {session.product_name || "Produk"}: {prodQty} × {formatRupiah(prodCost)}
+            </p>
+            <p className="truncate">
+              {session.packaging_name || "Box"}: {packQty} × {formatRupiah(packCost)}
+            </p>
+          </div>
+        ) : (
+          ((session.product_capital_amount ?? 0) > 0 ||
+            (session.packaging_capital_amount ?? 0) > 0) && (
+            <p className="text-[10px] font-mono text-slate-400">
+              Produk {formatRupiah(session.product_capital_amount ?? 0)} + Box{" "}
+              {formatRupiah(session.packaging_capital_amount ?? 0)}
+            </p>
+          )
         )}
+
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          {isTalanganBelumLunas && onSettleCapital && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onSettleCapital(session)}
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              Lunasi Modal
+            </button>
+          )}
+          {session.receipt_url ? (
+            <a
+              href={session.receipt_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Link Nota
+            </a>
+          ) : null}
+          {onEditReceipt && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onEditReceipt(session)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+            >
+              <Link2 className="h-3 w-3" />
+              {session.receipt_url ? "Edit Nota" : "+ Link Nota"}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* 2. Omzet Terkumpul (Realisasi) + Rincian Tunai vs QRIS */}
+      {/* 2. Laba Kotor (Pemasukan Peserta: QRIS vs Cash) */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
         <p className="text-[11px] font-semibold text-slate-500">
-          2. Omzet Terkumpul (Realisasi)
+          2. Laba Kotor (Pemasukan)
         </p>
         <p className="font-mono text-base font-bold text-emerald-700">
           {formatRupiah(realizedRevenue)}
         </p>
         <div className="space-y-0.5 text-[11px] font-mono">
-          <p className="text-slate-700">
-            Tunai: <strong>{formatRupiah(cashAmt)}</strong> ({cashCnt} pkt)
-          </p>
           <p className="text-indigo-700">
             QRIS: <strong>{formatRupiah(qrisAmt)}</strong> ({qrisCnt} pkt)
+          </p>
+          <p className="text-slate-700">
+            Cash: <strong>{formatRupiah(cashAmt)}</strong> ({cashCnt} pkt)
           </p>
           {legacyAmt > 0 && (
             <p className="text-slate-400">
@@ -225,20 +338,20 @@ function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
         </div>
       </div>
 
-      {/* 3. Laba / Rugi Bersih (Realisasi) */}
+      {/* 3. Profit (Laba Kotor - Total Modal) */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
         <p className="text-[11px] font-semibold text-slate-500">
-          3. Laba / Rugi Bersih (Realisasi)
+          3. Profit Bersih
         </p>
         <p
           className={`font-mono text-base font-bold ${
-            netProfit >= 0 ? "text-indigo-700" : "text-rose-700"
+            netProfit >= 0 ? "text-emerald-700" : "text-rose-700"
           }`}
         >
           {netProfit >= 0 ? `+${formatRupiah(netProfit)}` : formatRupiah(netProfit)}
         </p>
         <p className="text-[11px] text-slate-500">
-          Omzet Realisasi − Modal Sesi
+          Laba Kotor − Total Modal
         </p>
         {session.status === "CLOSED" && session.capital_shortfall > 0 && (
           <p className="text-[10px] font-semibold text-rose-600">
@@ -247,14 +360,14 @@ function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
         )}
       </div>
 
-      {/* 4. Info Piutang & Denda Sesi (Terpisah dari Omzet) */}
+      {/* 4. Denda & Piutang per Divisi */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
         <p className="text-[11px] font-semibold text-slate-500">
-          4. Info Piutang &amp; Denda Sesi
+          4. Denda &amp; Piutang per Divisi
         </p>
         <div className="space-y-0.5 text-[11px]">
           <p className="text-slate-700">
-            Piutang belum lunas:{" "}
+            Piutang:{" "}
             <strong className="font-mono text-rose-700">
               {formatRupiah(debtUnpaidAmt)}
             </strong>{" "}
@@ -271,9 +384,18 @@ function SessionFinanceCards({ session }: { session: DanusSessionRow }) {
               ({lateUnpaidCnt} blm / {latePaidCnt} lunas)
             </span>
           </p>
-          <p className="text-[10px] text-slate-400">
-            Denda telat dicatat terpisah dari omzet pokok.
-          </p>
+          {divisionIssueCounts.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-1">
+              {divisionIssueCounts.map(([divName, cnt]) => (
+                <span
+                  key={divName}
+                  className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700"
+                >
+                  {divName}: {cnt}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -428,6 +550,7 @@ export function DanusManager({
   intiAccounts,
   danusAccounts,
   quotas,
+  dailyQuotas,
   menus,
 }: DanusManagerProps) {
   const [nowMs, setNowMs] = useState<number>(() => new Date(serverNowIso).getTime());
@@ -439,7 +562,7 @@ export function DanusManager({
     return () => window.clearInterval(id);
   }, []);
 
-  const [tab, setTab] = useState<"OPEN" | "CLOSED" | "NEW" | "SCHEDULE">("OPEN");
+  const [tab, setTab] = useState<"OPEN" | "CLOSED" | "NEW" | "MODAL_MENU" | "SCHEDULE">("OPEN");
   const [selectedDanusAccountId, setSelectedDanusAccountId] = useState<string>(
     danusAccounts[0]?.id ?? ""
   );
@@ -460,34 +583,93 @@ export function DanusManager({
 
   function buildSuggestedTitle(day: DanusDay): string {
     const menuRow = menus.find((m) => m.day_of_week === day);
-    if (!menuRow?.menu_name) {
+    if (!menuRow?.menu_name?.trim()) {
       return `Danus ${DANUS_DAY_LABELS[day]}`;
     }
-    const suffix = menuRow.notes?.trim() ? ` (${menuRow.notes.trim()})` : "";
-    return `Danus ${DANUS_DAY_LABELS[day]} — ${menuRow.menu_name.trim()}${suffix}`.slice(0, 120);
+    return `Danus ${DANUS_DAY_LABELS[day]} — ${menuRow.menu_name.trim()}`.slice(0, 120);
   }
 
-  // New session form states
+  function getDayDefaults(day: DanusDay) {
+    const menuRow = menus.find((m) => m.day_of_week === day);
+    const dayMemberCount = activeMembers.filter((m) => m.danus_day === day).length;
+    const prodQty =
+      menuRow && menuRow.product_default_qty > 0
+        ? menuRow.product_default_qty
+        : dayMemberCount;
+    const packQty =
+      menuRow && menuRow.packaging_default_qty > 0
+        ? menuRow.packaging_default_qty
+        : prodQty;
+    return {
+      title: buildSuggestedTitle(day),
+      productName: menuRow?.menu_name?.trim() ?? "",
+      productQty: String(prodQty),
+      productUnitCost: String(menuRow?.product_unit_cost ?? 0),
+      packagingName: menuRow?.packaging_name?.trim() || "Box",
+      packagingQty: String(packQty),
+      packagingUnitCost: String(menuRow?.packaging_unit_cost ?? 0),
+    };
+  }
+
+  // New session form states (Default harga paket: 30000, skema modal: Talangan / Bayar di Akhir)
   const defaultDay = inferDanusDayFromDate(todayWib);
+  const initialDefaults = getDayDefaults(defaultDay);
   const [sessionDay, setSessionDay] = useState<DanusDay>(defaultDay);
-  const [title, setTitle] = useState<string>(() => buildSuggestedTitle(defaultDay));
+  const [title, setTitle] = useState<string>(initialDefaults.title);
   const [sessionDate, setSessionDate] = useState(todayWib);
   const [cutoffTime, setCutoffTime] = useState(danusSettings.danusCutoffTime || "10:00");
-  const [unitPrice, setUnitPrice] = useState(String(danusSettings.danusUnitPrice));
+  const [unitPrice, setUnitPrice] = useState("30000");
+  const [lateFineAmount, setLateFineAmount] = useState(String(danusSettings.danusLateFine));
+  const [capitalPaymentScheme, setCapitalPaymentScheme] = useState<
+    "TALANGAN_AKHIR" | "BAYAR_LANGSUNG"
+  >("TALANGAN_AKHIR");
+  const [capitalAccountId, setCapitalAccountId] = useState(intiAccounts[0]?.id ?? "");
+  const [capitalOwnerName, setCapitalOwnerName] = useState("Tim Danus");
+  const [productName, setProductName] = useState(initialDefaults.productName);
+  const [productQty, setProductQty] = useState(initialDefaults.productQty);
+  const [productUnitCost, setProductUnitCost] = useState(initialDefaults.productUnitCost);
+  const [packagingName, setPackagingName] = useState(initialDefaults.packagingName);
+  const [packagingQty, setPackagingQty] = useState(initialDefaults.packagingQty);
+  const [packagingUnitCost, setPackagingUnitCost] = useState(initialDefaults.packagingUnitCost);
+  const [receiptUrlInput, setReceiptUrlInput] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
+
+  const capitalSource: DanusCapitalSource =
+    capitalPaymentScheme === "BAYAR_LANGSUNG" ? "INTI_CASH" : "PERSONAL_ADVANCE";
 
   function handleSelectSessionDay(day: DanusDay) {
+    const next = getDayDefaults(day);
     setSessionDay(day);
-    setTitle(buildSuggestedTitle(day));
-    setUnitPrice(String(danusSettings.danusUnitPrice));
+    setTitle(next.title);
+    setUnitPrice("30000");
+    setProductName(next.productName);
+    setProductQty(next.productQty);
+    setProductUnitCost(next.productUnitCost);
+    setPackagingName(next.packagingName);
+    setPackagingQty(next.packagingQty);
+    setPackagingUnitCost(next.packagingUnitCost);
   }
-  const [lateFineAmount, setLateFineAmount] = useState(String(danusSettings.danusLateFine));
-  const [capitalSource, setCapitalSource] = useState<DanusCapitalSource>("INTI_CASH");
-  const [capitalAccountId, setCapitalAccountId] = useState(intiAccounts[0]?.id ?? "");
-  const [productCapitalAmount, setProductCapitalAmount] = useState("0");
-  const [packagingCapitalAmount, setPackagingCapitalAmount] = useState("0");
-  const [capitalAmount, setCapitalAmount] = useState("0");
-  const [capitalOwnerName, setCapitalOwnerName] = useState("");
-  const [isCreating, setIsCreating] = useState(false);
+
+  function handleSettleCapital(session: DanusSessionRow) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await settleDanusCapitalAction(session.id);
+      setFeedback(res);
+    });
+  }
+
+  function handleEditReceiptLink(session: DanusSessionRow) {
+    const nextUrl = window.prompt(
+      `Masukkan link nota/bukti (URL https://...) untuk sesi "${session.title}":`,
+      session.receipt_url ?? ""
+    );
+    if (nextUrl === null) return;
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await updateDanusSessionReceiptAction(session.id, nextUrl);
+      setFeedback(res);
+    });
+  }
 
   // Close session modal state
   const [closeTarget, setCloseTarget] = useState<DanusSessionRow | null>(null);
@@ -532,10 +714,13 @@ export function DanusManager({
     ? selectedDanusAccountId
     : danusAccounts[0]?.id ?? "";
 
-  const prodNum = Math.max(0, Number(productCapitalAmount) || 0);
-  const packNum = Math.max(0, Number(packagingCapitalAmount) || 0);
-  const hasBreakdown = prodNum > 0 || packNum > 0;
-  const computedTotalCapital = hasBreakdown ? prodNum + packNum : Math.max(0, Number(capitalAmount) || 0);
+  const prodQtyNum = Math.max(0, Math.trunc(Number(productQty) || 0));
+  const prodCostNum = Math.max(0, Math.trunc(Number(productUnitCost) || 0));
+  const packQtyNum = Math.max(0, Math.trunc(Number(packagingQty) || 0));
+  const packCostNum = Math.max(0, Math.trunc(Number(packagingUnitCost) || 0));
+  const prodNum = prodQtyNum * prodCostNum;
+  const packNum = packQtyNum * packCostNum;
+  const computedTotalCapital = prodNum + packNum;
 
   async function handleCreateSession(e: React.FormEvent) {
     e.preventDefault();
@@ -564,23 +749,31 @@ export function DanusManager({
       fd.set("unitPrice", unitPrice);
       fd.set("lateFineAmount", lateFineAmount);
       fd.set("capitalSource", capitalSource);
+      fd.set("capitalPaymentScheme", capitalPaymentScheme);
+      fd.set("productName", productName.trim());
+      fd.set("productQty", String(prodQtyNum));
+      fd.set("productUnitCost", String(prodCostNum));
+      fd.set("packagingName", packagingName.trim() || "Box");
+      fd.set("packagingQty", String(packQtyNum));
+      fd.set("packagingUnitCost", String(packCostNum));
       fd.set("productCapitalAmount", String(prodNum));
       fd.set("packagingCapitalAmount", String(packNum));
       fd.set("capitalAmount", String(computedTotalCapital));
+      if (receiptUrlInput.trim()) {
+        fd.set("receiptUrl", receiptUrlInput.trim());
+      }
       if (capitalSource === "INTI_CASH") {
         fd.set("capitalAccountId", capitalAccountId);
       } else {
-        fd.set("capitalOwnerName", capitalOwnerName);
+        fd.set("capitalOwnerName", capitalOwnerName.trim() || "Tim Danus");
       }
 
       const res = await createDanusSessionAction(fd);
       setFeedback(res);
       if (res.success) {
-        setTitle("");
-        setProductCapitalAmount("0");
-        setPackagingCapitalAmount("0");
-        setCapitalAmount("0");
-        setCapitalOwnerName("");
+        handleSelectSessionDay(sessionDay);
+        setReceiptUrlInput("");
+        setCapitalOwnerName("Tim Danus");
         setTab("OPEN");
       }
     } finally {
@@ -743,15 +936,27 @@ export function DanusManager({
           </button>
           <button
             type="button"
+            onClick={() => setTab("MODAL_MENU")}
+            className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              tab === "MODAL_MENU"
+                ? "bg-emerald-700 text-white"
+                : "text-emerald-800 hover:bg-emerald-50"
+            }`}
+          >
+            <UtensilsCrossed className="h-3.5 w-3.5" />
+            Modal &amp; Menu Harian
+          </button>
+          <button
+            type="button"
             onClick={() => setTab("SCHEDULE")}
-            className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
               tab === "SCHEDULE"
                 ? "bg-indigo-600 text-white"
                 : "text-indigo-700 hover:bg-indigo-50"
             }`}
           >
             <CalendarDays className="h-3.5 w-3.5" />
-            Jadwal, Menu &amp; Kuota
+            Jadwal &amp; Kuota
           </button>
         </div>
 
@@ -775,6 +980,11 @@ export function DanusManager({
         </div>
       </div>
 
+      {/* TAB: MODAL & MENU HARIAN */}
+      {tab === "MODAL_MENU" && (
+        <DanusModalMenuTab menus={menus} onFeedback={setFeedback} />
+      )}
+
       {/* TAB: SCHEDULE, MENU & QUOTA */}
       {tab === "SCHEDULE" && (
         <DanusScheduleTab
@@ -786,6 +996,7 @@ export function DanusManager({
           activeMembers={activeMembers}
           divisions={divisions}
           quotas={quotas}
+          dailyQuotas={dailyQuotas}
           menus={menus}
           onFeedback={setFeedback}
         />
@@ -928,108 +1139,166 @@ export function DanusManager({
             </div>
           </div>
 
-          {/* Capital Source & Breakdown */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <p className="text-xs font-bold text-slate-800">Sumber &amp; Rincian Modal Danus</p>
+          {/* Capital Payment Scheme & Snapshot Breakdown */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                2. Rincian Modal Harian (Snapshot) &amp; Skema Pembayaran Modal
+              </p>
+              <span className="rounded-lg bg-slate-900 px-3 py-1 font-mono text-xs font-bold text-white">
+                Total Modal: {formatRupiah(computedTotalCapital)}
+              </span>
+            </div>
+
+            {/* Auto-filled Product & Packaging Snapshot */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Item Makanan / Produk
+                </label>
+                <input
+                  type="text"
+                  value={productName}
+                  onChange={(e) => setProductName(e.target.value)}
+                  placeholder="Contoh: Risoles Mayo"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Qty Produk
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={productQty}
+                  onChange={(e) => setProductQty(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Harga Satuan (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={productUnitCost}
+                  onChange={(e) => setProductUnitCost(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-end">
+                <div className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs flex items-center justify-between">
+                  <span className="text-slate-500">Subtotal Produk:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatRupiah(prodNum)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Item Packaging
+                </label>
+                <input
+                  type="text"
+                  value={packagingName}
+                  onChange={(e) => setPackagingName(e.target.value)}
+                  placeholder="Box"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Qty Packaging
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={packagingQty}
+                  onChange={(e) => setPackagingQty(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Harga Satuan (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={packagingUnitCost}
+                  onChange={(e) => setPackagingUnitCost(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-end">
+                <div className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs flex items-center justify-between">
+                  <span className="text-slate-500">Subtotal Packaging:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatRupiah(packNum)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Skema Pembayaran Modal */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label
                 className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
-                  capitalSource === "INTI_CASH"
+                  capitalPaymentScheme === "TALANGAN_AKHIR"
+                    ? "border-amber-600 bg-amber-50/70"
+                    : "border-slate-200 bg-white/60"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="capitalPaymentScheme"
+                  checked={capitalPaymentScheme === "TALANGAN_AKHIR"}
+                  onChange={() => setCapitalPaymentScheme("TALANGAN_AKHIR")}
+                  className="mt-0.5"
+                />
+                <div className="text-xs">
+                  <p className="font-bold text-slate-900">
+                    Talangan / Bayar di Akhir (Default)
+                  </p>
+                  <p className="text-slate-500">
+                    Tidak memotong kas awal; dilunasi di akhir sesi setelah rekapan pemasukan
+                    selesai.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                  capitalPaymentScheme === "BAYAR_LANGSUNG"
                     ? "border-slate-900 bg-white"
                     : "border-slate-200 bg-white/60"
                 }`}
               >
                 <input
                   type="radio"
-                  name="capitalSource"
-                  checked={capitalSource === "INTI_CASH"}
-                  onChange={() => setCapitalSource("INTI_CASH")}
+                  name="capitalPaymentScheme"
+                  checked={capitalPaymentScheme === "BAYAR_LANGSUNG"}
+                  onChange={() => setCapitalPaymentScheme("BAYAR_LANGSUNG")}
                   className="mt-0.5"
                 />
                 <div className="text-xs">
-                  <p className="font-bold text-slate-900">Kas Inti (INTI_CASH)</p>
+                  <p className="font-bold text-slate-900">Bayar Langsung (Kas Inti)</p>
                   <p className="text-slate-500">
                     Langsung memotong saldo akun INTI_WALLET secara atomik saat sesi dibuka.
                   </p>
                 </div>
               </label>
-
-              <label
-                className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
-                  capitalSource === "PERSONAL_ADVANCE"
-                    ? "border-slate-900 bg-white"
-                    : "border-slate-200 bg-white/60"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="capitalSource"
-                  checked={capitalSource === "PERSONAL_ADVANCE"}
-                  onChange={() => setCapitalSource("PERSONAL_ADVANCE")}
-                  className="mt-0.5"
-                />
-                <div className="text-xs">
-                  <p className="font-bold text-slate-900">Talangan Pribadi (PERSONAL_ADVANCE)</p>
-                  <p className="text-slate-500">
-                    Tidak memotong kas awal; reimburse dipotong dari Omzet Pokok saat tutup sesi.
-                  </p>
-                </div>
-              </label>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Modal Produk (opsional, Rp)
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  value={productCapitalAmount}
-                  onChange={(e) => setProductCapitalAmount(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-mono text-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Modal Packaging / Box (opsional, Rp)
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  value={packagingCapitalAmount}
-                  onChange={(e) => setPackagingCapitalAmount(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-mono text-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Total Modal Sesi (Rp) *
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  required
-                  readOnly={hasBreakdown}
-                  value={hasBreakdown ? String(computedTotalCapital) : capitalAmount}
-                  onChange={(e) => setCapitalAmount(e.target.value)}
-                  className={`w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono text-slate-900 ${
-                    hasBreakdown ? "bg-slate-100" : "bg-white"
-                  }`}
-                />
-              </div>
-            </div>
-
-            <div>
-              {capitalSource === "INTI_CASH" ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {capitalPaymentScheme === "BAYAR_LANGSUNG" ? (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Akun Modal (INTI_WALLET) *
@@ -1053,19 +1322,30 @@ export function DanusManager({
               ) : (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nama Pemilik Modal Talangan *
+                    Penanggung Jawab Talangan
                   </label>
                   <input
                     type="text"
-                    required
-                    minLength={2}
                     value={capitalOwnerName}
                     onChange={(e) => setCapitalOwnerName(e.target.value)}
-                    placeholder="Contoh: Budi Santoso (Koord. Danus)"
+                    placeholder="Tim Danus"
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
                   />
                 </div>
               )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Link Nota / Bukti Belanja (Opsional)
+                </label>
+                <input
+                  type="url"
+                  value={receiptUrlInput}
+                  onChange={(e) => setReceiptUrlInput(e.target.value)}
+                  placeholder="https://drive.google.com/..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                />
+              </div>
             </div>
           </div>
 
@@ -1235,7 +1515,12 @@ export function DanusManager({
                     </div>
 
                     {/* 4 Metrik Keuangan + Rincian Tunai vs QRIS */}
-                    <SessionFinanceCards session={session} />
+                    <SessionFinanceCards
+                      session={session}
+                      onSettleCapital={handleSettleCapital}
+                      onEditReceipt={handleEditReceiptLink}
+                      isBusy={isPending}
+                    />
                   </div>
 
                   {/* Tabel Jadwal & Rekap Divisi Hari Ini */}
@@ -1452,7 +1737,12 @@ export function DanusManager({
                       </div>
                     </div>
 
-                    <SessionFinanceCards session={s} />
+                    <SessionFinanceCards
+                      session={s}
+                      onSettleCapital={handleSettleCapital}
+                      onEditReceipt={handleEditReceiptLink}
+                      isBusy={isPending}
+                    />
                   </div>
 
                   {s.participants.length > 0 && (

@@ -57,6 +57,7 @@ export default async function SettlementsPage() {
     allDivisions,
     settings,
     externalIncomesRes,
+    batchPaymentsRes,
   ] = await Promise.all([
     batchesQuery,
     user.role === "DANUS"
@@ -112,28 +113,30 @@ export default async function SettlementsPage() {
           }
           return q;
         })(),
+    user.role === "DANUS"
+      ? Promise.resolve({ data: [], error: null })
+      : (() => {
+          let q = supabase
+            .from("member_payments")
+            .select("settlement_batch_id, member:members!inner(division_id)")
+            .not("settlement_batch_id", "is", null);
+          if (user.role === "DIVISI") {
+            q = q.eq("member.division_id", user.divisionId ?? "00000000-0000-0000-0000-000000000000");
+          }
+          return q;
+        })(),
   ]);
 
-  // Count payments per DIVISI batch
+  // Count payments per DIVISI batch (computed from parallel query — zero 2nd DB waterfall)
   const rawBatches = batchesRes.data ?? [];
-  const divisiBatchIds = rawBatches
-    .filter((b) => b.source_wallet === "DIVISI_WALLET")
-    .map((b) => b.id);
   const paymentCountMap = new Map<string, number>();
 
-  if (divisiBatchIds.length > 0) {
-    const { data: batchPayments } = await supabase
-      .from("member_payments")
-      .select("settlement_batch_id")
-      .in("settlement_batch_id", divisiBatchIds);
-
-    for (const row of batchPayments ?? []) {
-      if (row.settlement_batch_id) {
-        paymentCountMap.set(
-          row.settlement_batch_id,
-          (paymentCountMap.get(row.settlement_batch_id) ?? 0) + 1
-        );
-      }
+  for (const row of batchPaymentsRes.data ?? []) {
+    if (row.settlement_batch_id) {
+      paymentCountMap.set(
+        row.settlement_batch_id,
+        (paymentCountMap.get(row.settlement_batch_id) ?? 0) + 1
+      );
     }
   }
 
